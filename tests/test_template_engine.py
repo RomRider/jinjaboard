@@ -348,3 +348,68 @@ def test_trailing_inline_comment_is_left_untouched(
     )
     result = render_template(hass, path, path.read_text())
     assert result == {"value": 1}
+
+
+def test_yaml_error_line_is_source_line_past_a_loop(
+    hass: HomeAssistant, write_template
+) -> None:
+    """A YAML error is only detected in the *rendered* text, where a loop
+    above it has emitted extra lines — the reported line must still be the
+    source line (7), not the rendered one (17)."""
+    path = write_template(
+        "dash.yaml.j2",
+        "cards:\n"
+        "  {% for i in range(5) %}\n"
+        "  - type: tile\n"
+        "    entity: light.x{{ i }}\n"
+        "  {% endfor %}\n"
+        "  - type: markdown\n"
+        "   content: bad indent\n",
+    )
+    with pytest.raises(JinjaboardYamlError) as excinfo:
+        render_template(hass, path, path.read_text())
+    assert excinfo.value.line == 7
+    assert str(excinfo.value).startswith("Line 7: ")
+
+
+def test_yaml_error_inside_multiline_macro_output_maps_to_call_site(
+    hass: HomeAssistant, write_template
+) -> None:
+    path = write_template(
+        "dash.yaml.j2",
+        "{% macro card(x) %}\n"
+        "- type: tile\n"
+        "  entity: {{ x }}\n"
+        "   oops: 1\n"
+        "{% endmacro %}\n"
+        "cards:\n"
+        "  {{ card('light.a') }}\n",
+    )
+    with pytest.raises(JinjaboardYamlError) as excinfo:
+        render_template(hass, path, path.read_text())
+    assert excinfo.value.line == 7
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{% set x %}\nab\n{% endset %}v: {{ x | length }}\n",
+        "{% macro m() %}\n  hi\n{% endmacro %}a: {{ m() | trim }}\nb: {{ m() | length }}\n",
+        "{% filter upper %}\nk: abc\n{% endfilter %}\n",
+        "a:\n  {%- for i in range(3) %}\n  - {{ i }}\n  {%- endfor %}\n",
+        "{% raw %}\nk: '{{ x }}'\n{% endraw %}\n",
+        "\n\n{% set z = 1 %}\n\nk: {{ z }}\n",
+    ],
+)
+def test_line_markers_do_not_change_rendered_output(
+    hass: HomeAssistant, write_template, template: str
+) -> None:
+    """Source-line markers (see source_lines.py) must be invisible: the
+    debug raw text and the parsed result match a plain HA render."""
+    from homeassistant.helpers.template import Template
+
+    expected = Template(template, hass).async_render(parse_result=False)
+    path = write_template("dash.yaml.j2", template)
+    trace: dict = {}
+    render_template(hass, path, path.read_text(), debug_trace=trace)
+    assert trace["raw_texts"]["dash.yaml.j2"] == expected
