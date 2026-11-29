@@ -68,10 +68,14 @@ create a dashboard, open it, choose **Edit → Raw configuration editor**,
 replace everything with the following, and save:
 
 ```yaml
-strategy:
-  type: custom:jinjaboard
-  template: jinjaboard/home.yaml
+type: custom:jinjaboard
+template: jinjaboard/home.yaml
 ```
+
+That editor edits the dashboard's strategy directly, so **don't** put
+`strategy:` above these lines. If you do, the dashboard shows "No strategy type
+found". Every strategy example below uses this same format. In a YAML-mode
+dashboard file, or on a view or section, the same keys go under `strategy:`.
 
 The dashboard is rendered each time you open or reload it. It doesn't
 update live when entity states change.
@@ -81,7 +85,7 @@ update live when entity states change.
 > VS Code highlight both the Jinja and the YAML automatically.
 
 > [!NOTE]
-> Changes to the `strategy:` block only take effect **after you save** the
+> Changes to the strategy config only take effect **after you save** the
 > dashboard. Until then you'll see a `strategy_not_found` card.
 
 <details>
@@ -136,19 +140,18 @@ with Home Assistant's built-in ones:
 
 | Variable      | What it is                                                                                                                                                      |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `jjb.globals` | The `globals:` from the dashboard's `strategy:` block                                                                                                          |
+| `jjb.globals` | The `globals:` from the strategy config                                                                                                                         |
 | `jjb.inc`     | The `vars:` passed to an `!include` (see [Splitting across files](#splitting-across-files))                                                                    |
 | `jjb.macros`  | Shared macros (see [Macros](#macros))                                                                                                                           |
 | `jjb.user`    | Who is viewing: `name`, `id`, `is_admin`, `is_owner`. This comes from Home Assistant's login, so you can rely on it                                           |
 | `jjb.client`  | What the browser reports: `user_agent`, `viewport.width`/`.height`, `language`, `is_dark_theme`, `browser_mod_id` (with [browser_mod](https://github.com/thomasloven/hass-browser_mod)). Not verified, so only use it for layout |
 
 ```yaml
-strategy:
-  type: custom:jinjaboard
-  template: jinjaboard/home.yaml
-  globals:
-    greeting: "Hello, {{ jjb.user.name }}!" # values can contain Jinja too
-    rooms: [kitchen, living_room]
+type: custom:jinjaboard
+template: jinjaboard/home.yaml
+globals:
+  greeting: "Hello, {{ jjb.user.name }}!" # values can contain Jinja too
+  rooms: [kitchen, living_room]
 ```
 
 `globals:` can also be a path to a YAML file (`globals: jinjaboard/globals.yaml`),
@@ -204,11 +207,10 @@ between files, list them under `macros:` (files or folders, relative to the
 config directory, and authorized like templates):
 
 ```yaml
-strategy:
-  type: custom:jinjaboard
-  template: jinjaboard/home.yaml
-  macros:
-    - jinjaboard/macros/
+type: custom:jinjaboard
+template: jinjaboard/home.yaml
+macros:
+  - jinjaboard/macros/
 ```
 
 ```yaml
@@ -249,19 +251,19 @@ you can comment out a line like `# - !include broken.yaml`.
 
 ## Debugging
 
-Add `debug: true` to a `strategy:` block, then open your browser's developer
-console. Each render logs its result, how long it took, and the rendered
-text of every file it used, before that text is read as YAML. This only
-works when an admin is viewing the dashboard.
+Add `debug: true` to the strategy config, next to `template:`, then open
+your browser's developer console. Each render logs its result, how long it
+took, and the rendered text of every file it used, before that text is read
+as YAML. This only works when an admin is viewing the dashboard.
 
 To show less, pass a list instead of `true`. An entry can be a path into the
 result, like `views.0.cards.2`, or a file name exactly as it appears in the
 `debug: true` output:
 
 ```yaml
-  debug:
-    - views.0.cards.2
-    - jinjaboard/cards/kitchen.yaml
+debug:
+  - views.0.cards.2
+  - jinjaboard/cards/kitchen.yaml
 ```
 
 ## Examples
@@ -324,8 +326,8 @@ card instead of going blank:
 | Code                      | Meaning                                                                                       |
 | ------------------------- | --------------------------------------------------------------------------------------------- |
 | `template_not_authorized` | The file isn't on the authorized list (see [Installation](#installation), step 3)             |
-| `strategy_not_found`      | The `strategy:` block hasn't been saved yet, or you can't view this dashboard                |
-| `invalid_strategy`        | The `strategy:` block is invalid, e.g. `template:` is missing                                |
+| `strategy_not_found`      | The strategy config hasn't been saved yet, or you can't view this dashboard                  |
+| `invalid_strategy`        | The strategy config is invalid, e.g. `template:` is missing                                  |
 | `path_missing`            | The template file doesn't exist                                                               |
 | `include_not_found`       | An `!include`, `macros:` or `globals:` file doesn't exist                                     |
 | `path_traversal`          | A path points outside the config directory, or at `secrets.yaml` or a hidden folder          |
