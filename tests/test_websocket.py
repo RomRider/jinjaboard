@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
+from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from homeassistant.core import HomeAssistant
-
-from tests.render_helpers import send_render
 from custom_components.jinjaboard.const import CONF_ALLOWED_TEMPLATES, DOMAIN
+from tests.render_helpers import send_render
 
 
 async def test_render_success(

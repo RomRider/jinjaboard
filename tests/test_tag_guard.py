@@ -9,11 +9,9 @@ by sending it as a `globals`/`client` value that the template interpolates.
 from __future__ import annotations
 
 import pytest
+from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from homeassistant.core import HomeAssistant
-
-from tests.render_helpers import send_render
 from custom_components.jinjaboard.const import CONF_ALLOWED_TEMPLATES, DOMAIN
 from custom_components.jinjaboard.path_guard import JinjaboardPathError
 from custom_components.jinjaboard.tag_guard import protect_literal_tags, render_scope
@@ -21,6 +19,7 @@ from custom_components.jinjaboard.template_engine import (
     JinjaboardTemplateError,
     render_template,
 )
+from tests.render_helpers import send_render
 
 FAKE_AUTH = '{"data": {"refresh_tokens": [{"token": "s3cr3t"}]}}'
 

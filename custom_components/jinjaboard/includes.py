@@ -481,9 +481,15 @@ def _construct_private_tag(
     return constructor(loader, node)
 
 
+def _make_untrusted_rejector(
+    name: str,
+) -> Callable[[_JinjaboardYamlLoader, yaml.Node], Any]:
+    def _reject(loader: _JinjaboardYamlLoader, node: yaml.Node) -> Any:
+        return _reject_untrusted(name, loader, node)
+
+    return _reject
+
+
 _JinjaboardYamlLoader.add_multi_constructor(PRIVATE_TAG_PREFIX, _construct_private_tag)
 for _name in INCLUDE_TAGS:
-    _JinjaboardYamlLoader.add_constructor(
-        f"!{_name}",
-        lambda loader, node, _name=_name: _reject_untrusted(_name, loader, node),
-    )
+    _JinjaboardYamlLoader.add_constructor(f"!{_name}", _make_untrusted_rejector(_name))

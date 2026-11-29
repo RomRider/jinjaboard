@@ -58,7 +58,12 @@ async def test_options_wrapped_saved_config_matches_flattened_request(
     """The frontend flattens `{type, options}` before generate() sees it."""
     write_template("home.yaml.j2", "title: {{ jjb.globals.t }}\n")
     await default_dashboard(hass).async_save(
-        {"strategy": {"type": "custom:jinjaboard", "options": {"template": "home.yaml.j2", "globals": {"t": "hi"}}}}
+        {
+            "strategy": {
+                "type": "custom:jinjaboard",
+                "options": {"template": "home.yaml.j2", "globals": {"t": "hi"}},
+            }
+        }
     )
     client = await hass_ws_client(hass)
     msg = await _render(client, STRATEGY)
