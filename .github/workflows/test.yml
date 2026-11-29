@@ -1,8 +1,21 @@
 name: Test
 
+# Each commit is tested once:
+# - PR branches only via `pull_request` (a bare `push:` trigger ran every PR
+#   commit a second time).
+# - `dev` via `push`. `main` isn't listed: it only ever fast-forwards to a
+#   commit already tested on `dev` (see release.yml), so it would just re-run
+#   the same SHA.
 on:
   push:
+    branches: [dev]
   pull_request:
+  workflow_dispatch:
+
+# A newer push to the same PR/branch makes the older run obsolete.
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   pytest:
