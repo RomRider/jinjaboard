@@ -21,6 +21,7 @@ from .includes import parse_with_includes
 from .macros import build_macro_namespace
 from .path_guard import config_relative_display_path, normalize_path
 from .source_lines import mark_source_lines, source_line_for, strip_line_markers
+from .tag_guard import protect_literal_tags, render_scope, restore_tags
 
 # Re-exported for websocket.py / callers that only need the exception types,
 # so most of the codebase can import them from here rather than .errors.
@@ -406,7 +407,11 @@ def _compile_macro_module(
     the same reason `render_and_parse` is injected into `includes.py`
     instead of imported there). Same on-loop/off-loop thread dispatch as
     `_render_jinja` — see its docstring for why.
+
+    Literal include tags are protected here, before any thread hop (see
+    `tag_guard.py`), so a macro body may emit `!include` like a template.
     """
+    source = protect_literal_tags(source)
     if threading.get_ident() == hass.loop_thread_id:
         return _compile_macro_module_on_loop(
             hass, source, global_vars, user_vars, client_vars
@@ -564,9 +569,12 @@ def _render_and_parse(
         debug_trace["root_path"] = display_path
 
     line_map: list[int] = []
+    # Only include tags written literally in this file are honored — never
+    # ones an expression emitted (see tag_guard.py). Done here, not in
+    # `_render_jinja`, which also renders untrusted `globals:` values.
     raw = _render_jinja(
         hass,
-        source,
+        protect_literal_tags(source),
         global_vars,
         inc_vars,
         macro_vars,
@@ -575,7 +583,7 @@ def _render_and_parse(
         line_map,
     )
     if debug_trace is not None:
-        debug_trace.setdefault("raw_texts", {})[display_path] = raw
+        debug_trace.setdefault("raw_texts", {})[display_path] = restore_tags(raw)
         if inc_vars:
             debug_trace.setdefault("include_vars", {})[display_path] = inc_vars
 
@@ -597,7 +605,7 @@ def _render_and_parse(
     except yaml.YAMLError as err:
         mark = getattr(err, "problem_mark", None)
         raise JinjaboardYamlError(
-            raw,
+            restore_tags(raw),
             line=source_line_for(line_map, mark.line) if mark is not None else None,
             problem=getattr(err, "problem", None),
         ) from err
@@ -707,6 +715,23 @@ def render_template(
     `_render_and_parse`'s docstring. Existing callers that don't pass it
     are unaffected (default `None`, nothing collected).
     """
+    with render_scope():
+        return _render_template_in_scope(
+            hass, path, source, global_vars, macro_paths, user_vars, client_vars,
+            debug_trace,
+        )
+
+
+def _render_template_in_scope(
+    hass: HomeAssistant,
+    path: Path,
+    source: str,
+    global_vars: dict[str, Any] | str | None,
+    macro_paths: list[str] | None,
+    user_vars: dict[str, Any] | None,
+    client_vars: dict[str, Any] | None,
+    debug_trace: dict[str, Any] | None,
+) -> Any:
     global_vars = resolve_global_vars(hass, global_vars)
     # _render_global_values is generically `Any` (it recurses through
     # arbitrary dict/list/scalar leaves), but for a dict-or-None input it

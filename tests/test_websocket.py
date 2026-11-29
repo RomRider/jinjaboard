@@ -6,6 +6,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.core import HomeAssistant
 
+from tests.render_helpers import send_render
 from custom_components.jinjaboard.const import CONF_ALLOWED_TEMPLATES, DOMAIN
 
 
@@ -14,7 +15,7 @@ async def test_render_success(
 ) -> None:
     write_template("home.yaml.j2", "views:\n  - title: \"{{ 'Jinja' + 'Board' }}\"\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "home.yaml.j2"}
     )
     response = await client.receive_json()
@@ -27,7 +28,7 @@ async def test_render_passes_globals(
 ) -> None:
     write_template("greet.yaml.j2", "value: {{ jjb.globals.name }}\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {
             "type": "jinjaboard/render",
             "template": "greet.yaml.j2",
@@ -45,7 +46,7 @@ async def test_render_passes_globals_as_file_path(
     write_template("globals.yaml", "name: kitchen\n")
     write_template("greet.yaml.j2", "value: {{ jjb.globals.name }}\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {
             "type": "jinjaboard/render",
             "template": "greet.yaml.j2",
@@ -63,7 +64,7 @@ async def test_render_globals_file_invalid_yaml(
     write_template("globals.yaml", "- a\n- b\n")
     write_template("greet.yaml.j2", "value: {{ jjb.globals.name }}\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {
             "type": "jinjaboard/render",
             "template": "greet.yaml.j2",
@@ -81,7 +82,7 @@ async def test_render_passes_macros(
     write_template("macros/greet.yaml.j2", "{% macro hi(name) %}Hi {{ name }}{% endmacro %}\n")
     write_template("root.yaml.j2", "value: \"{{ jjb.macros.hi('kitchen') }}\"\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {
             "type": "jinjaboard/render",
             "template": "root.yaml.j2",
@@ -98,7 +99,7 @@ async def test_render_macro_not_found(
 ) -> None:
     write_template("root.yaml.j2", "ok: true\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {
             "type": "jinjaboard/render",
             "template": "root.yaml.j2",
@@ -121,7 +122,7 @@ async def test_render_exposes_jjb_user_from_authenticated_connection(
         "is_owner: {{ jjb.user.is_owner }}\n",
     )
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "whoami.yaml.j2"}
     )
     response = await client.receive_json()
@@ -142,7 +143,7 @@ async def test_render_jjb_user_reflects_read_only_user(
 ) -> None:
     write_template("whoami.yaml.j2", "is_admin: {{ jjb.user.is_admin }}\n")
     client = await hass_ws_client(hass, access_token=hass_read_only_access_token)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "whoami.yaml.j2"}
     )
     response = await client.receive_json()
@@ -162,7 +163,7 @@ async def test_render_passes_client_context(
         "is_dark_theme: {{ jjb.client.is_dark_theme }}\n",
     )
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {
             "type": "jinjaboard/render",
             "template": "device.yaml.j2",
@@ -196,7 +197,7 @@ async def test_render_jjb_client_defaults_safely_when_absent(
         "device.yaml.j2", "ua: {{ jjb.client.user_agent | default('n/a') }}\n"
     )
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "device.yaml.j2"}
     )
     response = await client.receive_json()
@@ -209,7 +210,7 @@ async def test_render_rejects_malformed_client_payload(
 ) -> None:
     write_template("device.yaml.j2", "ok: true\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {
             "type": "jinjaboard/render",
             "template": "device.yaml.j2",
@@ -232,7 +233,7 @@ async def test_render_available_to_non_admin_user(
     own render_template WS command precedent (see the project plan)."""
     write_template("home.yaml.j2", "ok: true\n")
     client = await hass_ws_client(hass, access_token=hass_read_only_access_token)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "home.yaml.j2"}
     )
     response = await client.receive_json()
@@ -243,7 +244,7 @@ async def test_render_path_missing(
     hass: HomeAssistant, config_entry, hass_ws_client
 ) -> None:
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "does_not_exist.yaml.j2"}
     )
     response = await client.receive_json()
@@ -255,7 +256,7 @@ async def test_render_path_traversal_on_root_template(
     hass: HomeAssistant, config_entry, hass_ws_client
 ) -> None:
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {
             "type": "jinjaboard/render",
             "template": "../../../../../../etc/hostname",
@@ -273,7 +274,7 @@ async def test_render_path_traversal_via_include(
         "root.yaml.j2", "cards: !include ../../../../../../etc/hostname\n"
     )
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "root.yaml.j2"}
     )
     response = await client.receive_json()
@@ -286,7 +287,7 @@ async def test_render_include_not_found(
 ) -> None:
     write_template("root.yaml.j2", "cards: !include missing.yaml.j2\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "root.yaml.j2"}
     )
     response = await client.receive_json()
@@ -299,7 +300,7 @@ async def test_render_template_error_includes_line_number(
 ) -> None:
     write_template("broken.yaml.j2", "views:\n  - title: fine\n  - title: \"{{ nope }}\"\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "broken.yaml.j2"}
     )
     response = await client.receive_json()
@@ -316,7 +317,7 @@ async def test_render_yaml_parse_error_includes_raw_preview(
         "views:\n  - title: Broken\n    cards:\n    - type: markdown\n        content: bad\n",
     )
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "bad_indent.yaml.j2"}
     )
     response = await client.receive_json()
@@ -341,7 +342,7 @@ async def test_render_debug_true_wraps_result_with_trace(
     write_template("included.yaml.j2", "value: from_include\n")
     write_template("root.yaml.j2", "cards: !include included.yaml.j2\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "root.yaml.j2", "debug": True}
     )
     response = await client.receive_json()
@@ -376,7 +377,7 @@ async def test_render_debug_origin_uses_config_dir_relative_path(
         "dashboards/root.yaml.j2", "cards: !include cards/light.yaml.j2\n"
     )
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {
             "type": "jinjaboard/render",
             "template": "dashboards/root.yaml.j2",
@@ -402,7 +403,7 @@ async def test_render_debug_origins_for_include_dir_named(
     write_template("cards_dir/living.yaml.j2", "type: living\n")
     write_template("root.yaml.j2", "cards: !include_dir_named cards_dir\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "root.yaml.j2", "debug": True}
     )
     response = await client.receive_json()
@@ -422,7 +423,7 @@ async def test_render_debug_scalar_include_has_no_origin_entry(
     write_template("scalar.yaml.j2", "hello\n")
     write_template("root.yaml.j2", "value: !include scalar.yaml.j2\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "root.yaml.j2", "debug": True}
     )
     response = await client.receive_json()
@@ -442,7 +443,7 @@ async def test_render_debug_include_vars_for_mapping_form_include(
         "cards: !include {path: greeting.yaml.j2, vars: {area_id: kitchen}}\n",
     )
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "root.yaml.j2", "debug": True}
     )
     response = await client.receive_json()
@@ -458,7 +459,7 @@ async def test_render_debug_include_vars_absent_for_include_without_vars(
     write_template("included.yaml.j2", "ok: true\n")
     write_template("root.yaml.j2", "cards: !include included.yaml.j2\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "root.yaml.j2", "debug": True}
     )
     response = await client.receive_json()
@@ -481,7 +482,7 @@ async def test_render_debug_include_vars_inherited_by_grandchild(
         "cards: !include {path: wrapper.yaml.j2, vars: {area_id: kitchen}}\n",
     )
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "root.yaml.j2", "debug": True}
     )
     response = await client.receive_json()
@@ -500,7 +501,7 @@ async def test_render_debug_string_path_ignored_by_backend(
     debug trace."""
     write_template("root.yaml.j2", "views:\n  - title: one\n  - title: two\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "root.yaml.j2", "debug": "views.0"}
     )
     response = await client.receive_json()
@@ -517,7 +518,7 @@ async def test_render_debug_absent_returns_bare_result_unchanged(
     write_template("included.yaml.j2", "value: from_include\n")
     write_template("root.yaml.j2", "cards: !include included.yaml.j2\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "root.yaml.j2"}
     )
     response = await client.receive_json()
@@ -536,7 +537,7 @@ async def test_render_debug_true_by_non_admin_returns_bare_result(
 ) -> None:
     write_template("root.yaml.j2", "ok: true\n")
     client = await hass_ws_client(hass, access_token=hass_read_only_access_token)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "root.yaml.j2", "debug": True}
     )
     response = await client.receive_json()
@@ -550,12 +551,12 @@ async def test_render_rejects_malformed_debug_payload(
 ) -> None:
     write_template("root.yaml.j2", "ok: true\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "root.yaml.j2", "debug": 123}
     )
     response = await client.receive_json()
     assert response["success"] is False
-    assert response["error"]["code"] == "invalid_format"
+    assert response["error"]["code"] == "invalid_strategy"
 
 
 async def _setup_narrow_entry(hass: HomeAssistant, entries: list[dict]) -> MockConfigEntry:
@@ -576,7 +577,7 @@ async def test_render_rejects_template_not_on_allowlist(
     await _setup_narrow_entry(hass, [])
 
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "home.yaml.j2"}
     )
     response = await client.receive_json()
@@ -591,7 +592,7 @@ async def test_render_succeeds_for_exact_allowlisted_file(
     await _setup_narrow_entry(hass, [{"path": "home.yaml.j2", "is_dir": False}])
 
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "home.yaml.j2"}
     )
     response = await client.receive_json()
@@ -606,7 +607,7 @@ async def test_render_succeeds_for_file_under_allowlisted_directory(
     await _setup_narrow_entry(hass, [{"path": "dashboards", "is_dir": True}])
 
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "dashboards/kitchen.yaml.j2"}
     )
     response = await client.receive_json()
@@ -625,7 +626,7 @@ async def test_render_rejects_globals_file_not_on_allowlist(
     await _setup_narrow_entry(hass, [{"path": "greet.yaml.j2", "is_dir": False}])
 
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {
             "type": "jinjaboard/render",
             "template": "greet.yaml.j2",
@@ -648,7 +649,7 @@ async def test_render_rejects_macro_not_on_allowlist(
     await _setup_narrow_entry(hass, [{"path": "root.yaml.j2", "is_dir": False}])
 
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {
             "type": "jinjaboard/render",
             "template": "root.yaml.j2",
@@ -672,7 +673,7 @@ async def test_render_include_not_checked_against_allowlist(
     await _setup_narrow_entry(hass, [{"path": "root.yaml.j2", "is_dir": False}])
 
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "root.yaml.j2"}
     )
     response = await client.receive_json()

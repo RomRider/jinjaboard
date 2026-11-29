@@ -64,7 +64,7 @@ export function testSimpleStrategy(
       expect(result).toBe(wsResult);
     });
 
-    it("forwards template and globals to the WS call", async () => {
+    it("forwards the strategy config unmodified as the lookup key", async () => {
       const callWS = vi.fn().mockResolvedValue({ cards: [] });
       const generate = getGenerate(tagName);
 
@@ -73,8 +73,7 @@ export function testSimpleStrategy(
       expect(callWS).toHaveBeenCalledWith(
         expect.objectContaining({
           type: "jinjaboard/render",
-          template: templateFile,
-          globals: { area_id: "kitchen" },
+          strategy: { template: templateFile, globals: { area_id: "kitchen" } },
         }),
       );
     });

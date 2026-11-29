@@ -13,21 +13,19 @@ export interface ClientContext {
   is_dark_theme?: boolean;
 }
 
+/**
+ * The backend never renders from request-supplied config: `template`/
+ * `globals`/`macros`/`debug` are read from the dashboard's *saved* config.
+ * `strategy` is only a lookup key (Lovelace's `generate()` isn't told which
+ * view/section its config came from, so the config itself is the only
+ * identifier available) — it must equal a `custom:jinjaboard` strategy
+ * saved in `dashboard`. `client` is the only field a template ever sees.
+ */
 export interface RenderRequest {
   type: "jinjaboard/render";
-  template: string;
-  /** A YAML mapping (inline) or a string path to a `globals:` file, relative to the HA config directory. */
-  globals?: Record<string, unknown> | string;
-  macros?: string[];
-  /**
-   * `true` logs everything to the browser console; a string (or list of
-   * strings) is a dot-separated output path (e.g. `"views.2.cards.0"`,
-   * numeric segments index into arrays) narrowing which subtree(s) of the
-   * parsed result get logged. Only takes effect for an admin connection —
-   * the backend silently ignores it (returns the ordinary bare result) for
-   * anyone else.
-   */
-  debug?: boolean | string | string[];
+  /** The dashboard's panel URL (`hass.panelUrl`); "lovelace" is the default dashboard. */
+  dashboard?: string;
+  strategy: StrategyConfig;
   client?: ClientContext;
 }
 
@@ -39,7 +37,9 @@ export type JinjaboardErrorCode =
   | "template_error"
   | "yaml_parse_error"
   | "globals_error"
-  | "render_timeout";
+  | "render_timeout"
+  | "strategy_not_found"
+  | "invalid_strategy";
 
 export interface JinjaboardWsError {
   code: JinjaboardErrorCode;
@@ -101,6 +101,8 @@ export interface HomeAssistant {
   callWS<T>(msg: object): Promise<T>;
   language?: string;
   themes?: { darkMode?: boolean };
+  /** The current panel's URL path — for a dashboard, its `url_path`. */
+  panelUrl?: string;
 }
 
 /**
@@ -115,10 +117,17 @@ export interface HomeAssistant {
  * directly, never `config.options.template`.
  */
 export interface StrategyConfig {
+  type?: string;
   template?: string;
   /** A YAML mapping (inline) or a string path to a `globals:` file, relative to the HA config directory. */
   globals?: Record<string, unknown> | string;
   macros?: string[];
-  /** See `RenderRequest.debug` — forwarded to the WS request unchanged. */
+  /**
+   * `true` logs everything to the browser console; a string (or list of
+   * strings) is a dot-separated output path (e.g. `"views.2.cards.0"`,
+   * numeric segments index into arrays) narrowing which subtree(s) of the
+   * parsed result get logged. Only honored for an admin connection — the
+   * backend returns the ordinary bare result for anyone else.
+   */
   debug?: boolean | string | string[];
 }

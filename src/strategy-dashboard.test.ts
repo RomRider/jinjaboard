@@ -54,7 +54,7 @@ describe("ll-strategy-dashboard-jinjaboard", () => {
     expect(result).toBe(wsResult);
   });
 
-  it("forwards template and globals to the WS call", async () => {
+  it("forwards the strategy config unmodified as the lookup key", async () => {
     const callWS = vi.fn().mockResolvedValue({ views: [] });
     const generate = getGenerate();
 
@@ -66,8 +66,7 @@ describe("ll-strategy-dashboard-jinjaboard", () => {
     expect(callWS).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "jinjaboard/render",
-        template: "home.yaml.j2",
-        globals: { area_id: "kitchen" },
+        strategy: { template: "home.yaml.j2", globals: { area_id: "kitchen" } },
       }),
     );
   });

@@ -8,65 +8,29 @@ function mockHass(callWS: HomeAssistant["callWS"]): HomeAssistant {
 }
 
 describe("renderTemplate", () => {
-  it("calls hass.callWS with the jinjaboard/render request shape", async () => {
+  it("sends only type, dashboard, strategy (lookup key) and client", async () => {
     const callWS = vi.fn().mockResolvedValue({ views: [] });
     const hass = mockHass(callWS);
+    hass.panelUrl = "dashboard-home";
+    const strategy = { type: "custom:jinjaboard", template: "home.yaml.j2", globals: { a: 1 }, debug: true };
 
-    await renderTemplate(hass, "home.yaml.j2", { area_id: "kitchen" });
+    await renderTemplate(hass, strategy);
 
-    expect(callWS).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "jinjaboard/render",
-        template: "home.yaml.j2",
-        globals: { area_id: "kitchen" },
-      }),
-    );
+    const request = callWS.mock.calls[0][0] as Record<string, unknown>;
+    expect(Object.keys(request).sort()).toEqual(["client", "dashboard", "strategy", "type"]);
+    expect(request.type).toBe("jinjaboard/render");
+    expect(request.dashboard).toBe("dashboard-home");
+    expect(request.strategy).toBe(strategy);
   });
 
-  it("omits globals when none are given", async () => {
+  it("falls back to the URL's first path segment when panelUrl is absent", async () => {
     const callWS = vi.fn().mockResolvedValue({ views: [] });
-    const hass = mockHass(callWS);
+    window.history.pushState({}, "", "/my-dash/0");
 
-    await renderTemplate(hass, "home.yaml.j2");
+    await renderTemplate(mockHass(callWS), { template: "home.yaml.j2" });
 
-    expect(callWS).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "jinjaboard/render",
-        template: "home.yaml.j2",
-        globals: undefined,
-      }),
-    );
-  });
-
-  it("forwards a string globals value (a globals: file path) as-is", async () => {
-    const callWS = vi.fn().mockResolvedValue({ views: [] });
-    const hass = mockHass(callWS);
-
-    await renderTemplate(hass, "home.yaml.j2", "jinjaboard/globals.yaml");
-
-    expect(callWS).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "jinjaboard/render",
-        template: "home.yaml.j2",
-        globals: "jinjaboard/globals.yaml",
-      }),
-    );
-  });
-
-  it("includes macros when given", async () => {
-    const callWS = vi.fn().mockResolvedValue({ views: [] });
-    const hass = mockHass(callWS);
-
-    await renderTemplate(hass, "home.yaml.j2", undefined, ["macros/common.yaml.j2"]);
-
-    expect(callWS).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "jinjaboard/render",
-        template: "home.yaml.j2",
-        globals: undefined,
-        macros: ["macros/common.yaml.j2"],
-      }),
-    );
+    expect(callWS).toHaveBeenCalledWith(expect.objectContaining({ dashboard: "my-dash" }));
+    window.history.pushState({}, "", "/");
   });
 
   it("gathers user_agent and viewport unconditionally, and language/theme/browser_mod_id only when available", async () => {
@@ -76,7 +40,7 @@ describe("renderTemplate", () => {
     hass.themes = { darkMode: true };
     localStorage.setItem("browser_mod-browser-id", "kitchen-tablet");
 
-    await renderTemplate(hass, "home.yaml.j2");
+    await renderTemplate(hass, { template: "home.yaml.j2" });
 
     const request = callWS.mock.calls[0][0] as { client: Record<string, unknown> };
     expect(request.client).toEqual({
@@ -94,7 +58,7 @@ describe("renderTemplate", () => {
     const callWS = vi.fn().mockResolvedValue({ views: [] });
     const hass = mockHass(callWS);
 
-    await renderTemplate(hass, "home.yaml.j2");
+    await renderTemplate(hass, { template: "home.yaml.j2" });
 
     const request = callWS.mock.calls[0][0] as { client: Record<string, unknown> };
     expect(request.client).not.toHaveProperty("browser_mod_id");
@@ -102,60 +66,17 @@ describe("renderTemplate", () => {
     expect(request.client).not.toHaveProperty("is_dark_theme");
   });
 
-  it("includes debug (boolean) when given", async () => {
-    const callWS = vi.fn().mockResolvedValue({ views: [] });
-    const hass = mockHass(callWS);
-
-    await renderTemplate(hass, "home.yaml.j2", undefined, undefined, true);
-
-    expect(callWS).toHaveBeenCalledWith(expect.objectContaining({ debug: true }));
-  });
-
-  it("includes debug (string output path) when given", async () => {
-    const callWS = vi.fn().mockResolvedValue({ views: [] });
-    const hass = mockHass(callWS);
-
-    await renderTemplate(hass, "home.yaml.j2", undefined, undefined, "views.0");
-
-    expect(callWS).toHaveBeenCalledWith(expect.objectContaining({ debug: "views.0" }));
-  });
-
-  it("includes debug (list of output paths) when given", async () => {
-    const callWS = vi.fn().mockResolvedValue({ views: [] });
-    const hass = mockHass(callWS);
-
-    await renderTemplate(hass, "home.yaml.j2", undefined, undefined, ["views.0", "views.1.cards.0"]);
-
-    expect(callWS).toHaveBeenCalledWith(
-      expect.objectContaining({ debug: ["views.0", "views.1.cards.0"] }),
-    );
-  });
-
-  it("omits debug when falsy or absent", async () => {
-    const callWS = vi.fn().mockResolvedValue({ views: [] });
-    const hass = mockHass(callWS);
-
-    await renderTemplate(hass, "home.yaml.j2");
-    await renderTemplate(hass, "home.yaml.j2", undefined, undefined, false);
-    await renderTemplate(hass, "home.yaml.j2", undefined, undefined, "");
-    await renderTemplate(hass, "home.yaml.j2", undefined, undefined, []);
-
-    for (const call of callWS.mock.calls) {
-      expect((call[0] as { debug?: unknown }).debug).toBeUndefined();
-    }
-  });
-
   it("resolves with the WS result on success", async () => {
     const result = { views: [{ title: "Home" }] };
     const hass = mockHass(vi.fn().mockResolvedValue(result));
 
-    await expect(renderTemplate(hass, "home.yaml.j2")).resolves.toBe(result);
+    await expect(renderTemplate(hass, { template: "home.yaml.j2" })).resolves.toBe(result);
   });
 
   it("propagates a WS rejection", async () => {
     const error = { code: "template_error", message: "boom" };
     const hass = mockHass(vi.fn().mockRejectedValue(error));
 
-    await expect(renderTemplate(hass, "home.yaml.j2")).rejects.toBe(error);
+    await expect(renderTemplate(hass, { template: "home.yaml.j2" })).rejects.toBe(error);
   });
 });

@@ -76,3 +76,14 @@ def config_relative_display_path(hass: HomeAssistant, path: Path) -> str:
         return str(path.relative_to(normalize_path(Path(hass.config.config_dir))))
     except ValueError:
         return str(path)
+
+
+def is_sensitive_path(hass: HomeAssistant, path: Path) -> bool:
+    """Whether `path` (already confined by `resolve_config_path`) is
+    `secrets.yaml` or sits in/under a dot-prefixed file or directory such as
+    `.storage` (HA's auth store, with refresh tokens) or `.cloud`."""
+    try:
+        parts = path.relative_to(normalize_path(Path(hass.config.config_dir))).parts
+    except ValueError:
+        return True
+    return path.name == "secrets.yaml" or any(part.startswith(".") for part in parts)

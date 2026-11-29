@@ -9,6 +9,8 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 
+from tests.render_helpers import send_render
+
 
 async def test_setup_entry_registers_working_ws_command(
     hass: HomeAssistant, config_entry, hass_ws_client, write_template
@@ -17,7 +19,7 @@ async def test_setup_entry_registers_working_ws_command(
 
     write_template("home.yaml.j2", "ok: true\n")
     client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
+    await send_render(hass, client, 
         {"type": "jinjaboard/render", "template": "home.yaml.j2"}
     )
     response = await client.receive_json()
