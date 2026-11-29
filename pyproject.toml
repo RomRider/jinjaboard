@@ -23,3 +23,46 @@ files = ["custom_components/jinjaboard"]
 check_untyped_defs = true
 warn_unused_ignores = true
 warn_redundant_casts = true
+
+# Release automation: python-semantic-release, driven by the manually
+# triggered .github/workflows/release.yml (see README's "Releases" section).
+[tool.semantic_release]
+version_variables = ["custom_components/jinjaboard/manifest.json:version"]
+tag_format = "v{version}"
+commit_message = "chore(release): v{version}"
+# The project is pre-1.0 and already released 0.x versions; without this PSR
+# would jump straight to 1.0.0. `major_on_zero` (default true) keeps the
+# existing "a `!`/BREAKING CHANGE bumps major, even on 0.x" behavior.
+allow_zero_version = true
+# Runs after the version is stamped into manifest.json, before the release
+# commit: builds the frontend and zips the component (HACS zip-release
+# convention: <domain>.zip with the component's files at the zip root).
+# www/jinjaboard-strategy.js is .gitignore'd and only exists because of this
+# build — without it the zip silently ships with no frontend JS.
+build_command = """
+cd src && npm ci && NODE_ENV=production npm run build && cd .. \
+&& rm -rf dist && mkdir dist \
+&& cd custom_components/jinjaboard \
+&& zip -r ../../dist/jinjaboard.zip . -x '__pycache__/*'
+"""
+
+[tool.semantic_release.branches.main]
+match = "main"
+prerelease = false
+
+# Releases cut from the `dev` branch are always pre-releases, versioned e.g.
+# 0.8.0-dev.1, 0.8.0-dev.2, ...
+[tool.semantic_release.branches.dev]
+match = "dev"
+prerelease = true
+prerelease_token = "dev"
+
+[tool.semantic_release.changelog]
+exclude_commit_patterns = ['''chore\(release\):.*''']
+
+[tool.semantic_release.changelog.default_templates]
+changelog_file = "CHANGELOG.md"
+
+[tool.semantic_release.publish]
+dist_glob_patterns = ["dist/jinjaboard.zip"]
+upload_to_vcs_release = true

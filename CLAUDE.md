@@ -129,6 +129,11 @@ below, which was only caught by cross-browser testing.
 - `src/` — TypeScript frontend, bundled by esbuild into a single file at
   `custom_components/jinjaboard/www/jinjaboard-strategy.js` (gitignored,
   built by CI at release time — see README's Development section).
+  Releases: python-semantic-release via the manual `.github/workflows/
+  release.yml` (config in `pyproject.toml`) — don't hand-edit
+  `manifest.json`'s `version` or `CHANGELOG.md`. Work lands on `dev` (dev
+  pre-releases); a release from `main` fast-forwards main to dev and back,
+  keeping history linear — never commit to `main` directly.
 
 The only contract between them is the `jinjaboard/render` WebSocket command
 (schema in `custom_components/jinjaboard/websocket.py`, mirrored by hand in

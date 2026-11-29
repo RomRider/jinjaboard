@@ -51,6 +51,7 @@ A few things people build with it (full versions in
 - [Error handling](#error-handling)
 - [Development](#development)
   - [Tests](#tests)
+  - [Releases](#releases)
 
 ## Installation
 
@@ -715,3 +716,9 @@ make typecheck        # tsc --noEmit
 ```
 
 Both suites also run in CI on every push and pull request.
+
+### Releases
+
+Releases are automated from [Conventional Commits](https://www.conventionalcommits.org/)
+(`feat:`, `fix:`, ...), so please use that format for commit messages and PR
+titles. Open pull requests against the `dev` branch.

@@ -3,3 +3,4 @@
 custom_components/jinjaboard/www/
 .pytest_cache/
 .claude
+/dist/

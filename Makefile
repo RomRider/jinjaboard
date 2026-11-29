@@ -1,9 +1,11 @@
 PYTHON ?= /home/vscode/.local/ha-venv/bin/python
 HASS ?= /home/vscode/.local/ha-venv/bin/hass
+# Keep the version in sync with .github/workflows/release.yml.
+SEMANTIC_RELEASE ?= uvx --from python-semantic-release==10.7.0 semantic-release
 
 .PHONY: help install install-backend install-frontend install-dev \
         test test-backend test-frontend typecheck lint lint-backend \
-        lint-frontend build run clean ci
+        lint-frontend build run clean ci release-preview
 
 help:
 	@echo "install           - install backend + frontend dependencies"
@@ -21,6 +23,7 @@ help:
 	@echo "run               - start a real HA instance against /config (devcontainer only)"
 	@echo "clean             - remove build artifacts and caches"
 	@echo "ci                - everything CI runs: typecheck, lint, test-backend, test-frontend"
+	@echo "release-preview   - print the next version the Release workflow would cut from dev and main"
 
 install: install-backend install-frontend
 
@@ -78,3 +81,34 @@ clean:
 	rm -rf custom_components/jinjaboard/www
 
 ci: typecheck lint test-backend test-frontend
+
+# Previews what the Release workflow would cut from the *committed* state of
+# the local `dev` and `main` branches (uncommitted changes are ignored). PSR
+# versions whichever branch is checked out, so this runs in a throwaway local
+# clone instead of touching the working copy. `main` is previewed the way the
+# workflow releases it: fast-forwarded to `dev` first.
+release-preview:
+	@set -e; \
+	for b in dev main; do \
+		git rev-parse --verify -q "refs/heads/$$b" >/dev/null || { echo "No local '$$b' branch."; exit 1; }; \
+	done; \
+	tmp=$$(mktemp -d); \
+	trap 'rm -rf -- "$${tmp:?}"' EXIT; \
+	git clone -q . "$$tmp"; \
+	git -C "$$tmp" remote set-url origin "$$(git remote get-url origin)"; \
+	for branch in dev main; do \
+		printf '%-5s -> ' "$$branch"; \
+		if [ "$$branch" = main ] && ! git merge-base --is-ancestor main dev; then \
+			echo "blocked: main has commits dev doesn't (rebase dev onto main)"; continue; \
+		fi; \
+		git -C "$$tmp" checkout -q -B "$$branch" refs/remotes/origin/dev; \
+		if ! grep -q '^\[tool\.semantic_release\]' "$$tmp/pyproject.toml"; then \
+			echo "no [tool.semantic_release] config committed on dev (PSR defaults would apply)"; continue; \
+		fi; \
+		last=$$(cd "$$tmp" && $(SEMANTIC_RELEASE) --noop version --print-last-released 2>/dev/null | tail -n 1); \
+		if ! next=$$(cd "$$tmp" && $(SEMANTIC_RELEASE) --noop version --print 2>"$$tmp/.err"); then \
+			echo "error:"; sed 's/^/    /' "$$tmp/.err"; continue; \
+		fi; \
+		next=$$(printf '%s\n' "$$next" | tail -n 1); \
+		if [ "$$next" = "$$last" ]; then echo "nothing to release (last: $$last)"; else echo "$$next (last: $$last)"; fi; \
+	done
