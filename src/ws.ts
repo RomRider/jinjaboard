@@ -1,4 +1,4 @@
-import type { ClientContext, HomeAssistant, RenderRequest } from "./types";
+import type { ClientContext, HomeAssistant, RenderRequest, StrategyConfig } from "./types";
 
 // The localStorage key `browser_mod`'s own frontend uses to persist a
 // browser's id across reloads — reading it here is the only way to
@@ -34,23 +34,14 @@ function gatherClientContext(hass: HomeAssistant): ClientContext {
  * raw `{code, message}` error object sent by `connection.send_error` on the
  * backend — matches `JinjaboardWsError` in types.ts, no translation needed.
  */
-export function renderTemplate(
-  hass: HomeAssistant,
-  template: string,
-  globals?: Record<string, unknown> | string,
-  macros?: string[],
-  debug?: boolean | string | string[],
-): Promise<unknown> {
-  // A list is only meaningfully "set" when non-empty — an explicit `[]`
-  // (or `false`/`""`) is folded to `undefined` so it's omitted from the
-  // request entirely, same as `globals`/`macros` above.
-  const hasDebug = Array.isArray(debug) ? debug.length > 0 : Boolean(debug);
+export function renderTemplate(hass: HomeAssistant, strategy: StrategyConfig): Promise<unknown> {
   const request: RenderRequest = {
     type: "jinjaboard/render",
-    template,
-    globals,
-    macros,
-    debug: hasDebug ? debug : undefined,
+    // `panelUrl` is HA's own name for the current dashboard's url_path;
+    // fall back to the first path segment if a host doesn't set it.
+    dashboard: hass.panelUrl ?? (window.location.pathname.split("/")[1] || undefined),
+    // Sent unmodified: the backend matches it against the saved config.
+    strategy,
     client: gatherClientContext(hass),
   };
   return hass.callWS(request);

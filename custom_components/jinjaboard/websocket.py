@@ -11,6 +11,11 @@ from homeassistant.core import HomeAssistant, callback
 
 from .errors import JinjaboardIncludeNotFoundError, JinjaboardNotAuthorizedError
 from .path_guard import JinjaboardPathError, resolve_config_path
+from .saved_strategy import (
+    JinjaboardInvalidStrategyError,
+    JinjaboardStrategyNotFoundError,
+    async_resolve_saved_strategy,
+)
 from .template_allowlist import is_path_authorized
 from .template_engine import (
     JinjaboardGlobalsError,
@@ -62,10 +67,11 @@ def async_setup_websocket_api(hass: HomeAssistant) -> None:
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "jinjaboard/render",
-        vol.Required("template"): str,
-        vol.Optional("globals"): vol.Any(dict, str),
-        vol.Optional("macros"): [str],
-        vol.Optional("debug"): vol.Any(bool, str, [str]),
+        # Which saved dashboard (its frontend panel URL; `None`/"lovelace" =
+        # the default one), and the strategy config the frontend received —
+        # a lookup key only, never rendered from. See saved_strategy.py.
+        vol.Optional("dashboard"): vol.Any(None, str),
+        vol.Required("strategy"): dict,
         vol.Optional("client"): {
             vol.Optional("user_agent"): str,
             vol.Optional("viewport"): {
@@ -85,9 +91,23 @@ async def handle_render(
     msg: dict[str, Any],
 ) -> None:
     """Handle jinjaboard/render: resolve, read, and render a template file."""
-    relative_path = msg["template"]
-    global_vars = msg.get("globals")
-    macro_paths = msg.get("macros")
+    # Everything that decides *what* is rendered comes from the dashboard's
+    # admin-saved config, never from the request — see saved_strategy.py.
+    try:
+        strategy = await async_resolve_saved_strategy(
+            hass, connection.user, msg.get("dashboard"), msg["strategy"]
+        )
+    except JinjaboardStrategyNotFoundError as err:
+        connection.send_error(msg["id"], "strategy_not_found", str(err))
+        return
+    except JinjaboardInvalidStrategyError as err:
+        connection.send_error(msg["id"], "invalid_strategy", str(err))
+        return
+
+    relative_path = strategy["template"]
+    global_vars = strategy.get("globals")
+    macro_paths = strategy.get("macros")
+    # The only request-supplied input a template ever sees (`jjb.client`).
     client_vars = msg.get("client")
     # Not sourced from `msg` — the request schema has no `user` field at
     # all, so there's no way for the frontend to override this. `jjb.user`
@@ -111,7 +131,7 @@ async def handle_render(
     # from the response), and the response comes back in the ordinary bare
     # shape — the frontend never assumes the wrapped shape just because it
     # asked for one.
-    debug_requested = bool(msg.get("debug")) and connection.user.is_admin
+    debug_requested = bool(strategy.get("debug")) and connection.user.is_admin
     debug_trace: dict[str, Any] | None = {} if debug_requested else None
     render_started = time.monotonic() if debug_requested else None
 

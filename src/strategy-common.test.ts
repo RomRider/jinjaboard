@@ -107,7 +107,7 @@ describe("createStrategyGenerate", () => {
     expect(result).toBe(wsResult);
   });
 
-  it("forwards template and globals to the WS call", async () => {
+  it("forwards the strategy config unmodified as the lookup key", async () => {
     const callWS = vi.fn().mockResolvedValue({ views: [] });
     const generate = createStrategyGenerate(vi.fn());
 
@@ -119,8 +119,7 @@ describe("createStrategyGenerate", () => {
     expect(callWS).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "jinjaboard/render",
-        template: "home.yaml.j2",
-        globals: { area_id: "kitchen" },
+        strategy: { template: "home.yaml.j2", globals: { area_id: "kitchen" } },
       }),
     );
   });
@@ -137,8 +136,7 @@ describe("createStrategyGenerate", () => {
     expect(callWS).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "jinjaboard/render",
-        template: "home.yaml.j2",
-        globals: "jinjaboard/globals.yaml",
+        strategy: { template: "home.yaml.j2", globals: "jinjaboard/globals.yaml" },
       }),
     );
   });
@@ -155,9 +153,7 @@ describe("createStrategyGenerate", () => {
     expect(callWS).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "jinjaboard/render",
-        template: "home.yaml.j2",
-        globals: undefined,
-        macros: ["macros/common.yaml.j2"],
+        strategy: { template: "home.yaml.j2", macros: ["macros/common.yaml.j2"] },
       }),
     );
   });
@@ -190,7 +186,7 @@ describe("createStrategyGenerate", () => {
 
       await generate({ template: "home.yaml.j2", debug: true }, mockHass(callWS));
 
-      expect(callWS).toHaveBeenCalledWith(expect.objectContaining({ debug: true }));
+      expect(callWS).toHaveBeenCalledWith(expect.objectContaining({ strategy: expect.objectContaining({ debug: true }) }));
     });
 
     it("unwraps a {config, debug} envelope and returns the config", async () => {

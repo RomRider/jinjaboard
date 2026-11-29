@@ -10,8 +10,9 @@ rendered live through HA's own template engine (`homeassistant.helpers.
 template.Template`) and displayed via a custom Lovelace dashboard strategy.
 Spiritual successor to `hass-lovelace_gen`, but rendered on demand through an
 authenticated WebSocket API instead of pre-generated to a static file. See
-README.md for the user-facing docs, architecture rationale, and usage
-examples — don't duplicate that here.
+README.md for the user-facing docs and usage examples. README is written for
+end users and kept short; design rationale and internals belong here, not
+there.
 
 ## Commands
 
@@ -128,7 +129,7 @@ below, which was only caught by cross-browser testing.
   edited files take effect on HA restart.
 - `src/` — TypeScript frontend, bundled by esbuild into a single file at
   `custom_components/jinjaboard/www/jinjaboard-strategy.js` (gitignored,
-  built by CI at release time — see README's Development section).
+  built by CI at release time).
   Releases: python-semantic-release via the manual `.github/workflows/
   release.yml` (config in `pyproject.toml`) — don't hand-edit
   `manifest.json`'s `version` or `CHANGELOG.md`. Work lands on `dev` (dev
@@ -312,13 +313,36 @@ The config flow (`config_flow.py`) is single-instance and field-less —
 its only purpose is giving `async_setup_entry` a standard trigger to
 register the WS command and the frontend resource. The template path and
 `globals` live entirely in the *dashboard's own YAML*
-(`strategy.template`, `strategy.globals`), read by the frontend strategy
-element and passed straight through in the WS request. This was a deliberate
+(`strategy.template`, `strategy.globals`) — and the backend reads them
+from the dashboard's **saved** config, never from the WS request (see
+"Request trust boundary" below). This was a deliberate
 simplification decided mid-project — earlier design notes (in the project
 plan file, not checked into this repo) explored one-config-entry-per-
 dashboard with auto-provisioned Lovelace dashboards; that was dropped in
 favor of the user hand-pasting a small `strategy:` stub into a dashboard they
 create themselves.
+
+### Request trust boundary (`saved_strategy.py`) — security-critical
+
+`jinjaboard/render` is callable by any authenticated user, so the request
+must not decide what gets rendered. It carries only `dashboard` (the panel
+URL, from `hass.panelUrl`; `"lovelace"`/absent = default dashboard),
+`strategy`, and `client`. `strategy` is a **lookup key**, not input:
+Lovelace calls `generate(config, hass)` without saying which view/section
+`config` came from, so the config itself is the only possible identifier.
+The backend loads that dashboard's saved config
+(`hass.data[LOVELACE_DATA].dashboards`, tried as `"lovelace"` then `None`
+for the default one — newer HA can migrate it to a real `"lovelace"`
+storage dashboard), collects every `custom:jinjaboard` strategy (dashboard,
+`views[]`, `views[].sections[]`; `{type, options}` flattened like the
+frontend's `cleanLegacyStrategyConfig`), and renders only an exact match
+(compared as canonical JSON), using the *saved* copy's `template`/`globals`/
+`macros`/`debug`. A `require_admin` panel rejects non-admins with the same
+`strategy_not_found` as a missing dashboard. `client` (`jjb.client`) is the
+only request field a template ever sees. Accepted consequences: unsaved
+editor changes don't render until saved, and a jinjaboard strategy emitted
+*by* a render isn't in any saved config, so it's rejected. Verified live
+(Playwright, real HA) for dashboard, view and section strategies.
 
 ### Strategy config shape: flat, not `options`-wrapped
 
@@ -349,7 +373,7 @@ Playwright, root-caused against home-assistant-frontend's actual source
 `loadModule()`), and confirmed fixed by switching to the Lovelace-resources
 path in both Chrome and Firefox, fresh-tab and same-tab-renavigation. If
 `add_extra_js_url` ever looks like a tempting simplification here, it isn't
-— see README's "Why not `add_extra_js_url`?" section before changing this.
+— the reasoning above is the whole record, so read it before changing this.
 
 Reaching into `hass.data[LOVELACE_DATA]` is not a published third-party
 integration API (confirmed: no other core component touches it) — this is a
@@ -389,6 +413,22 @@ wrong.
 `strategy.template` path is. Still always re-confined to stay under
 `config_dir` regardless of `base_dir`.
 
+**Tag provenance (`tag_guard.py`) — security-critical:** only include tags
+written *literally* in a template/macro file are honored. Rendered text is
+YAML-parsed *after* Jinja splices expression output in, so without this any
+user (`jinjaboard/render` isn't admin-gated, and `globals`/`client` are
+request-supplied) could turn `title: {{ jjb.globals.title }}` into
+`title: !include ../.storage/auth` and read HA's refresh tokens. Per render
+(`render_scope()` in `render_template`), literal `!include*` in file sources
+is rewritten to `!jjb-<nonce>-include*` before Jinja runs
+(`_render_and_parse`, `_compile_macro_module` — never `_render_jinja`, which
+also renders untrusted `globals:` values); the loader resolves only that
+form, and a plain `!include` reaching it is rejected as `template_error`.
+`restore_tags` undoes the rewrite for scalars, `debug:` raw text, and YAML
+error previews. Defense in depth: include targets may never be
+`secrets.yaml` or under a dot-path (`path_guard.is_sensitive_path`), since
+an include's *path* may still legitimately come from an expression.
+
 **Variables**: an included file automatically inherits whatever `jjb.inc`
 vars the file that included it had (like Jinja's own `{% include %}` "with
 context"), with an optional mapping form —
@@ -423,10 +463,9 @@ and `src/types.ts`'s `JinjaboardErrorCode` union in sync by hand.
 
 ### Debug envelope: a conditional response shape
 
-`jinjaboard/render` accepts one more optional flat field, `debug: boolean |
-str | [str]`, mirrored the same way as `template`/`globals`/`macros` in
-both `websocket.py`'s schema and `src/types.ts`'s `RenderRequest`/
-`StrategyConfig`. Unlike those, it changes the **response** shape
+The saved strategy config accepts one more optional flat field, `debug:
+boolean | str | [str]` (validated by `saved_strategy.SAVED_STRATEGY_SCHEMA`,
+mirrored in `src/types.ts`'s `StrategyConfig`). Unlike the others, it changes the **response** shape
 conditionally: `connection.send_result` sends the bare parsed config
 exactly as before when `debug` is absent/falsy, but `{"config": <parsed
 config>, "debug": {duration_ms, root_path, raw_texts, include_vars,
@@ -443,9 +482,7 @@ collecting the raw text/timing/origin data entirely for that request
 rather than only skipping sending it. The frontend never enforces this
 itself (it can't reliably know the current user's admin status up front,
 and the backend is the only real enforcement boundary either way) — it
-just always forwards whatever truthy `debug` value the strategy config
-has, and simply doesn't log anything when the backend's response comes
-back bare.
+just logs whenever the backend's response comes back wrapped.
 
 `root_path`/`raw_texts` are collected by threading an optional
 `debug_trace: dict | None` mutable accumulator through the existing

@@ -41,8 +41,20 @@ from .errors import (
     JinjaboardTemplateError,
     JinjaboardYamlError,
 )
-from .path_guard import config_relative_display_path, resolve_config_path
+from .path_guard import (
+    JinjaboardPathError,
+    config_relative_display_path,
+    is_sensitive_path,
+    resolve_config_path,
+)
 from .source_lines import source_line_for
+from .tag_guard import (
+    INCLUDE_TAGS,
+    PRIVATE_TAG_PREFIX,
+    is_current_nonce,
+    restore_tags,
+    split_private_tag,
+)
 
 # Coarse backstop against runaway/cyclic includes. Not a resource-limit story
 # (there's no render-timeout guard yet either — see template_engine.py) —
@@ -157,6 +169,13 @@ class _JinjaboardYamlLoader(yaml.SafeLoader):
         self.debug_trace = debug_trace
         self.line_map = line_map
 
+    def construct_scalar(self, node: yaml.ScalarNode) -> Any:  # type: ignore[override]
+        # Literal include tags were rewritten to their private form in the
+        # whole source (see tag_guard.py), including ones that end up as
+        # plain text, e.g. inside a markdown card's `content: |`.
+        value = super().construct_scalar(node)
+        return restore_tags(value) if isinstance(value, str) else value
+
     def source_line(self, node: yaml.Node) -> int:
         """The *source* line `node` was rendered from — `node.start_mark` is
         a position in the rendered text, which drifts from the source as soon
@@ -221,11 +240,12 @@ def _parse_include_args(
     `!include some/file.yaml.j2` (scalar) or
     `!include {path: some/file.yaml.j2, vars: {area_id: kitchen}}` (mapping).
     """
+    tag = _display_tag(node)
     if isinstance(node, yaml.ScalarNode):
         path = loader.construct_scalar(node)
         if not path:
             raise JinjaboardTemplateError(
-                f"{node.tag} needs an argument", line=loader.source_line(node)
+                f"{tag} needs an argument", line=loader.source_line(node)
             )
         return path, None
     if isinstance(node, yaml.MappingNode):
@@ -233,19 +253,19 @@ def _parse_include_args(
         raw_path = mapping.get("path")
         if not isinstance(raw_path, str) or not raw_path:
             raise JinjaboardTemplateError(
-                f"{node.tag} mapping form requires a non-empty 'path' key "
+                f"{tag} mapping form requires a non-empty 'path' key "
                 f"(got keys {sorted(str(key) for key in mapping)!r})",
                 line=loader.source_line(node),
             )
         extra_vars = mapping.get("vars")
         if extra_vars is not None and not isinstance(extra_vars, dict):
             raise JinjaboardTemplateError(
-                f"{node.tag}'s 'vars' key must be a mapping, got {type(extra_vars).__name__}",
+                f"{tag}'s 'vars' key must be a mapping, got {type(extra_vars).__name__}",
                 line=loader.source_line(node),
             )
         return raw_path, extra_vars
     raise JinjaboardTemplateError(
-        f"{node.tag} needs a scalar path or a {{path, vars}} mapping",
+        f"{tag} needs a scalar path or a {{path, vars}} mapping",
         line=loader.source_line(node),
     )
 
@@ -338,14 +358,25 @@ def _render_included_file(
     return value
 
 
+def _resolve_target(loader: _JinjaboardYamlLoader, relative_path: str) -> Path:
+    target = resolve_config_path(loader.hass, relative_path, base_dir=loader.current_dir)
+    if is_sensitive_path(loader.hass, target):
+        # Defense in depth for tag_guard.py: an include's *path* can still
+        # come from an expression (`!include {{ jjb.globals.page }}`), so
+        # keep HA's credential stores out of reach even then. No dashboard
+        # has a reason to include these.
+        raise JinjaboardPathError(
+            f"Path {relative_path!r} points at secrets.yaml or a hidden file/"
+            "directory (e.g. .storage), which includes can never reach"
+        )
+    return target
+
+
 def _resolve_dir(
     loader: _JinjaboardYamlLoader, node: yaml.Node
 ) -> tuple[Path, dict[str, Any] | None]:
     relative_path, extra_vars = _parse_include_args(loader, node)
-    target_dir = resolve_config_path(
-        loader.hass, relative_path, base_dir=loader.current_dir
-    )
-    return target_dir, extra_vars
+    return _resolve_target(loader, relative_path), extra_vars
 
 
 def _include_dir_files(
@@ -365,7 +396,7 @@ def _include_dir_files(
 
 def _construct_include(loader: _JinjaboardYamlLoader, node: yaml.Node) -> Any:
     relative_path, extra_vars = _parse_include_args(loader, node)
-    target = resolve_config_path(loader.hass, relative_path, base_dir=loader.current_dir)
+    target = _resolve_target(loader, relative_path)
     return _render_included_file(loader, node, target, relative_path, extra_vars)
 
 
@@ -413,12 +444,52 @@ def _construct_include_dir_merge_named(
     return merged
 
 
-_JinjaboardYamlLoader.add_constructor("!include", _construct_include)
-_JinjaboardYamlLoader.add_constructor("!include_dir_list", _construct_include_dir_list)
-_JinjaboardYamlLoader.add_constructor("!include_dir_named", _construct_include_dir_named)
-_JinjaboardYamlLoader.add_constructor(
-    "!include_dir_merge_list", _construct_include_dir_merge_list
-)
-_JinjaboardYamlLoader.add_constructor(
-    "!include_dir_merge_named", _construct_include_dir_merge_named
-)
+_CONSTRUCTORS: dict[str, Callable[[_JinjaboardYamlLoader, yaml.Node], Any]] = {
+    "include": _construct_include,
+    "include_dir_list": _construct_include_dir_list,
+    "include_dir_named": _construct_include_dir_named,
+    "include_dir_merge_list": _construct_include_dir_merge_list,
+    "include_dir_merge_named": _construct_include_dir_merge_named,
+}
+assert set(_CONSTRUCTORS) == set(INCLUDE_TAGS)
+
+
+def _display_tag(node: yaml.Node) -> str:
+    """`node.tag` with the private nonce form (see tag_guard.py) undone."""
+    return restore_tags(node.tag)
+
+
+def _reject_untrusted(name: str, loader: _JinjaboardYamlLoader, node: yaml.Node) -> Any:
+    raise JinjaboardTemplateError(
+        f"!{name} was produced by a {{{{ }}}} expression (e.g. a globals, "
+        "client, or entity-state value), not written literally in a template "
+        "file, so it was not honored. Write include tags directly in the "
+        "template text; only their path or vars may come from expressions",
+        line=loader.source_line(node),
+    )
+
+
+def _construct_private_tag(
+    loader: _JinjaboardYamlLoader, suffix: str, node: yaml.Node
+) -> Any:
+    nonce, name = split_private_tag(suffix)
+    constructor = _CONSTRUCTORS.get(name)
+    if constructor is None or not is_current_nonce(nonce):
+        # Someone's expression emitted text shaped like a private tag but
+        # without this render's nonce — treat exactly like a plain one.
+        return _reject_untrusted(name or "include", loader, node)
+    return constructor(loader, node)
+
+
+def _make_untrusted_rejector(
+    name: str,
+) -> Callable[[_JinjaboardYamlLoader, yaml.Node], Any]:
+    def _reject(loader: _JinjaboardYamlLoader, node: yaml.Node) -> Any:
+        return _reject_untrusted(name, loader, node)
+
+    return _reject
+
+
+_JinjaboardYamlLoader.add_multi_constructor(PRIVATE_TAG_PREFIX, _construct_private_tag)
+for _name in INCLUDE_TAGS:
+    _JinjaboardYamlLoader.add_constructor(f"!{_name}", _make_untrusted_rejector(_name))

@@ -49,6 +49,15 @@ const ERROR_PRESENTATIONS: Record<JinjaboardErrorCode, ErrorPresentation> = {
     title: "Invalid Globals File",
     hint: "A `globals:` file must contain a valid YAML mapping at the top level — it's parsed as plain YAML, not rendered through Jinja.",
   },
+  strategy_not_found: {
+    icon: "💾",
+    title: "Strategy Not Saved",
+    hint: "JinjaBoard only renders strategy configs saved in the dashboard — save your changes and reload.",
+  },
+  invalid_strategy: {
+    icon: "🛠️",
+    title: "Invalid Strategy Config",
+  },
   render_timeout: {
     icon: "⏱️",
     title: "Render Timed Out",
@@ -314,7 +323,7 @@ export function createStrategyGenerate(buildErrorResult: (error: JinjaboardWsErr
 
     const debugOption = config?.debug;
     try {
-      const result = await renderTemplate(hass, template, config?.globals, config?.macros, debugOption);
+      const result = await renderTemplate(hass, config);
       if (isDebugEnvelope(result)) {
         logDebugToConsole(template, result.debug, debugOption, result.config);
         return result.config;
