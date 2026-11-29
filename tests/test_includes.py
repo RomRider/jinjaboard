@@ -247,3 +247,24 @@ def test_unrecognized_tag_becomes_yaml_error(
     root = write_template("root.yaml.j2", "views: !secret some_secret\n")
     with pytest.raises(JinjaboardYamlError):
         _render(hass, root)
+
+
+def test_include_error_reports_source_line_past_a_loop(
+    hass: HomeAssistant, write_template
+) -> None:
+    """`included at line N` comes from the YAML node position in the
+    rendered text; it must be mapped back to the `!include`'s source line
+    (6), not where it landed after the loop expanded (18)."""
+    write_template("child.yaml.j2", "content: \"{{ totally_undefined }}\"\n")
+    root = write_template(
+        "root.yaml.j2",
+        "cards:\n"
+        "  {% for i in range(5) %}\n"
+        "  - type: tile\n"
+        "    entity: light.x{{ i }}\n"
+        "  {% endfor %}\n"
+        "  - !include child.yaml.j2\n",
+    )
+    with pytest.raises(JinjaboardTemplateError) as excinfo:
+        _render(hass, root)
+    assert "included at line 6" in str(excinfo.value)

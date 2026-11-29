@@ -20,6 +20,7 @@ from .globals_file import resolve_global_vars
 from .includes import parse_with_includes
 from .macros import build_macro_namespace
 from .path_guard import config_relative_display_path, normalize_path
+from .source_lines import mark_source_lines, source_line_for, strip_line_markers
 
 # Re-exported for websocket.py / callers that only need the exception types,
 # so most of the codebase can import them from here rather than .errors.
@@ -245,6 +246,7 @@ def _render_jinja(
     macro_vars: dict[str, Any] | None,
     user_vars: dict[str, Any] | None,
     client_vars: dict[str, Any] | None,
+    line_map: list[int] | None = None,
 ) -> str:
     """Render `source` through Jinja, safe to call from any thread.
 
@@ -262,7 +264,14 @@ def _render_jinja(
     """
     if threading.get_ident() == hass.loop_thread_id:
         return _render_jinja_on_loop(
-            hass, source, global_vars, inc_vars, macro_vars, user_vars, client_vars
+            hass,
+            source,
+            global_vars,
+            inc_vars,
+            macro_vars,
+            user_vars,
+            client_vars,
+            line_map,
         )
     return run_callback_threadsafe(
         hass.loop,
@@ -274,6 +283,7 @@ def _render_jinja(
         macro_vars,
         user_vars,
         client_vars,
+        line_map,
     ).result()
 
 
@@ -285,6 +295,7 @@ def _render_jinja_on_loop(
     macro_vars: dict[str, Any] | None,
     user_vars: dict[str, Any] | None,
     client_vars: dict[str, Any] | None,
+    line_map: list[int] | None = None,
 ) -> str:
     """Render `source` through Jinja only, returning the raw rendered string.
 
@@ -341,12 +352,18 @@ def _render_jinja_on_loop(
     `| indent(N)` (see `_reindent_standalone_expressions`) so multi-line
     macro output nests under its call site instead of falling back to
     column 0.
+
+    When `line_map` (an empty list) is passed, it's filled in with, for each
+    line of the returned text, the 1-based *source* line it was rendered
+    from (see `source_lines.py`) — so errors detected only after Jinja has
+    run (YAML parse errors, `!include` problems) can still point at a line
+    the author can find in their file, even past a `{% for %}` loop.
     """
-    template = Template(
-        _reindent_standalone_expressions(_blank_out_comment_lines(source)), hass
-    )
+    prepared = _reindent_standalone_expressions(_blank_out_comment_lines(source))
+    marked = mark_source_lines(prepared) if line_map is not None else None
+    template = Template(marked if marked is not None else prepared, hass)
     try:
-        return template.async_render(
+        rendered = template.async_render(
             {
                 "jjb": Namespace(
                     globals=Namespace(global_vars or {}),
@@ -361,6 +378,18 @@ def _render_jinja_on_loop(
         )
     except TemplateError as err:
         raise JinjaboardTemplateError(str(err), line=_extract_lineno(err)) from err
+
+    if marked is None:
+        return rendered
+    rendered, mapping = strip_line_markers(rendered, max(len(prepared.splitlines()), 1))
+    # `async_render` already `.strip()`s its result, but leading blank lines
+    # that carried a marker survived that; strip again now that they're
+    # truly blank, dropping their line-map entries to stay aligned.
+    stripped = rendered.strip()
+    leading = rendered[: len(rendered) - len(rendered.lstrip())]
+    assert line_map is not None
+    line_map[:] = mapping[leading.count("\n") :]
+    return stripped
 
 
 def _compile_macro_module(
@@ -534,8 +563,16 @@ def _render_and_parse(
     if debug_trace is not None and "root_path" not in debug_trace:
         debug_trace["root_path"] = display_path
 
+    line_map: list[int] = []
     raw = _render_jinja(
-        hass, source, global_vars, inc_vars, macro_vars, user_vars, client_vars
+        hass,
+        source,
+        global_vars,
+        inc_vars,
+        macro_vars,
+        user_vars,
+        client_vars,
+        line_map,
     )
     if debug_trace is not None:
         debug_trace.setdefault("raw_texts", {})[display_path] = raw
@@ -555,9 +592,15 @@ def _render_and_parse(
             include_stack,
             _render_and_parse,
             debug_trace,
+            line_map,
         )
     except yaml.YAMLError as err:
-        raise JinjaboardYamlError(raw) from err
+        mark = getattr(err, "problem_mark", None)
+        raise JinjaboardYamlError(
+            raw,
+            line=source_line_for(line_map, mark.line) if mark is not None else None,
+            problem=getattr(err, "problem", None),
+        ) from err
 
 
 def _render_global_values(

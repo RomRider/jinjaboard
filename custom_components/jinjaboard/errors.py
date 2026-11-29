@@ -40,9 +40,21 @@ class JinjaboardTemplateError(JinjaboardError):
 class JinjaboardYamlError(JinjaboardError):
     """Raised when the rendered output is not valid YAML."""
 
-    def __init__(self, raw_output: str) -> None:
-        super().__init__("Rendered template output was not valid YAML")
+    def __init__(
+        self, raw_output: str, line: int | None = None, problem: str | None = None
+    ) -> None:
+        """`line` is the *source* line (mapped back from the rendered output,
+        see `source_lines.py`) and `problem` PyYAML's own short description
+        of what's wrong — both folded into the message eagerly for the same
+        include-chain reason as `JinjaboardTemplateError`."""
+        message = "Rendered template output was not valid YAML"
+        if problem:
+            message = f"{message} ({problem})"
+        if line is not None:
+            message = f"Line {line}: {message}"
+        super().__init__(message)
         self.raw_output = raw_output
+        self.line = line
 
 
 class JinjaboardIncludeError(JinjaboardError):

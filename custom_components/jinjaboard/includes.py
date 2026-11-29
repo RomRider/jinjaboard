@@ -42,6 +42,7 @@ from .errors import (
     JinjaboardYamlError,
 )
 from .path_guard import config_relative_display_path, resolve_config_path
+from .source_lines import source_line_for
 
 # Coarse backstop against runaway/cyclic includes. Not a resource-limit story
 # (there's no render-timeout guard yet either — see template_engine.py) —
@@ -141,6 +142,7 @@ class _JinjaboardYamlLoader(yaml.SafeLoader):
         include_stack: list[Path],
         render_and_parse: RenderAndParse,
         debug_trace: dict[str, Any] | None,
+        line_map: list[int] | None,
     ) -> None:
         super().__init__(stream)
         self.hass = hass
@@ -153,6 +155,13 @@ class _JinjaboardYamlLoader(yaml.SafeLoader):
         self.include_stack = include_stack
         self.render_and_parse = render_and_parse
         self.debug_trace = debug_trace
+        self.line_map = line_map
+
+    def source_line(self, node: yaml.Node) -> int:
+        """The *source* line `node` was rendered from — `node.start_mark` is
+        a position in the rendered text, which drifts from the source as soon
+        as a loop or multi-line macro call precedes it."""
+        return source_line_for(self.line_map, node.start_mark.line)
 
 
 def parse_with_includes(
@@ -167,6 +176,7 @@ def parse_with_includes(
     include_stack: list[Path],
     render_and_parse: RenderAndParse,
     debug_trace: dict[str, Any] | None,
+    line_map: list[int] | None = None,
 ) -> Any:
     """Parse `text` (already Jinja-rendered), resolving include tags.
 
@@ -193,6 +203,7 @@ def parse_with_includes(
             include_stack=include_stack,
             render_and_parse=render_and_parse,
             debug_trace=debug_trace,
+            line_map=line_map,
         )
 
     # PyYAML's own runtime accepts any callable(stream) -> Loader here (it
@@ -214,7 +225,7 @@ def _parse_include_args(
         path = loader.construct_scalar(node)
         if not path:
             raise JinjaboardTemplateError(
-                f"{node.tag} needs an argument", line=node.start_mark.line + 1
+                f"{node.tag} needs an argument", line=loader.source_line(node)
             )
         return path, None
     if isinstance(node, yaml.MappingNode):
@@ -224,18 +235,18 @@ def _parse_include_args(
             raise JinjaboardTemplateError(
                 f"{node.tag} mapping form requires a non-empty 'path' key "
                 f"(got keys {sorted(str(key) for key in mapping)!r})",
-                line=node.start_mark.line + 1,
+                line=loader.source_line(node),
             )
         extra_vars = mapping.get("vars")
         if extra_vars is not None and not isinstance(extra_vars, dict):
             raise JinjaboardTemplateError(
                 f"{node.tag}'s 'vars' key must be a mapping, got {type(extra_vars).__name__}",
-                line=node.start_mark.line + 1,
+                line=loader.source_line(node),
             )
         return raw_path, extra_vars
     raise JinjaboardTemplateError(
         f"{node.tag} needs a scalar path or a {{path, vars}} mapping",
-        line=node.start_mark.line + 1,
+        line=loader.source_line(node),
     )
 
 
@@ -265,7 +276,7 @@ def _render_included_file(
     """Read, render, and recursively parse `target`, wrapping errors with
     the file and line that referenced it so a deeply nested failure still
     reads as a legible chain rather than an anonymous line number."""
-    node_line = node.start_mark.line + 1
+    node_line = loader.source_line(node)
     _check_cycle_and_depth(target, loader.include_stack, relative_path, node_line)
 
     try:

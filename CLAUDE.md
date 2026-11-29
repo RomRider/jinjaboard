@@ -280,6 +280,23 @@ Three more deliberate departures from the obvious approach, all load-bearing:
   even sees `source` would corrupt exactly the content `raw` exists to
   protect.
 
+- Errors detected only *after* Jinja has run — YAML parse errors and every
+  `!include` error's `included at line N` — would otherwise carry a line
+  number into the *rendered* text (PyYAML's marks), which drifts from the
+  source as soon as a `{% for %}` loop or multi-line macro call precedes
+  it. `source_lines.py` fixes this: right after comment-blanking and
+  reindenting, an invisible private-use-codepoint marker carrying the
+  source line is inserted before each newline in top-level literal text
+  (Jinja lexer `data` tokens, walked against the original source so the
+  line count — and therefore Jinja's own error lines — is unchanged), then
+  stripped from the output while building a rendered-line → source-line map
+  that `_render_and_parse` threads into `includes.py`'s loader
+  (`loader.source_line(node)`). Never inserted inside `{% macro %}`/
+  `{% call %}`/`{% filter %}`/block-`{% set %}` bodies, since their output
+  is a value that may be post-processed (`| trim`, `| length`, ...) —
+  lines produced there map to their call site instead. Any source it can't
+  lex/walk cleanly is rendered unmarked (old behavior), never failed.
+
 ### Path resolution (`path_guard.py`)
 
 Every template/include path is relative to `hass.config.config_dir` (the
