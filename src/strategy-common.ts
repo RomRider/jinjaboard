@@ -4,6 +4,7 @@ import type {
   JinjaboardDebugEnvelope,
   JinjaboardDebugInfo,
   JinjaboardErrorCode,
+  JinjaboardWatch,
   JinjaboardWsError,
   StrategyConfig,
 } from "./types";
@@ -194,20 +195,16 @@ function selectDebugSubtree(fullConfig: unknown, outputPath: boolean | string | 
 }
 
 /**
- * A non-admin's truthy `debug` request is silently downgraded server-side
- * to the bare, unwrapped result — so the frontend must check the actual
- * response shape, never assume the wrapped envelope just because it asked
- * for one.
+ * The result is wrapped (`{config, debug?, watch?}`) only when the backend
+ * had something to attach — a non-admin's truthy `debug` is silently
+ * downgraded server-side, and `watch` is only sent when the render read any
+ * state — so the frontend must check the actual response shape, never
+ * assume the wrapped envelope just because it asked for one.
  */
-function isDebugEnvelope(value: unknown): value is JinjaboardDebugEnvelope {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "config" in value &&
-    "debug" in value &&
-    typeof (value as { debug: unknown }).debug === "object" &&
-    (value as { debug: unknown }).debug !== null
-  );
+function isEnvelope(value: unknown): value is JinjaboardDebugEnvelope {
+  if (typeof value !== "object" || value === null || !("config" in value)) return false;
+  const { debug, watch } = value as { debug?: unknown; watch?: unknown };
+  return (typeof debug === "object" && debug !== null) || (typeof watch === "object" && watch !== null);
 }
 
 /**
@@ -322,20 +319,100 @@ export function createStrategyGenerate(buildErrorResult: (error: JinjaboardWsErr
     }
 
     const debugOption = config?.debug;
+    const key = strategyKey(config);
     try {
       const result = await renderTemplate(hass, config);
-      if (isDebugEnvelope(result)) {
-        logDebugToConsole(template, result.debug, debugOption, result.config);
+      if (isEnvelope(result)) {
+        if (result.debug) logDebugToConsole(template, result.debug, debugOption, result.config);
+        setWatch(key, result.watch);
         return result.config;
       }
+      setWatch(key, undefined);
       return result;
     } catch (err) {
+      setWatch(key, undefined);
       if (debugOption) {
         console.error(`Jinjaboard: render failed for ${template}`, err);
       }
       return buildErrorResult(err as JinjaboardWsError);
     }
   };
+}
+
+// ---- live_update ------------------------------------------------------
+
+/** Lovelace's own default `registryDependencies` (get-strategy.ts) — kept so
+ * registry-driven templates (`area_entities()`, ...) still regenerate. */
+const REGISTRY_KEYS = ["entities", "devices", "areas", "floors"] as const;
+
+/** Iterating every state would otherwise re-render on *any* state change;
+ * HA's own template entities rate-limit this case the same way. */
+export const ALL_STATES_MIN_INTERVAL_MS = 60_000;
+
+interface WatchEntry {
+  watch: JinjaboardWatch;
+  renderedAt: number;
+}
+
+/** Last render's dependencies, per strategy config (see `strategyKey`). */
+const watches = new Map<string, WatchEntry>();
+
+function setWatch(key: string, watch: JinjaboardWatch | undefined): void {
+  if (watch) watches.set(key, { watch, renderedAt: Date.now() });
+  else watches.delete(key);
+}
+
+/**
+ * Identifies a strategy config across `generate()` and `shouldRegenerate()`.
+ * Lovelace passes `generate()` the legacy-flattened config but
+ * `shouldRegenerate()` the raw saved one (`{type, options}` — see
+ * `StrategyConfig`), so flatten the same way, then serialize with sorted
+ * keys so object identity and key order don't matter.
+ */
+function strategyKey(config: unknown): string {
+  let value = config;
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    Object.keys(value).length === 2 &&
+    "options" in value &&
+    typeof (value as { options: unknown }).options === "object"
+  ) {
+    const { options, ...rest } = value as { options: Record<string, unknown> };
+    value = { ...rest, ...options };
+  }
+  return JSON.stringify(value, (_key, v: unknown) =>
+    typeof v === "object" && v !== null && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : v,
+  );
+}
+
+function domainChanged(domains: string[], oldStates: Record<string, unknown>, newStates: Record<string, unknown>) {
+  const inDomain = (id: string) => domains.includes(id.slice(0, id.indexOf(".")));
+  for (const id in newStates) if (newStates[id] !== oldStates[id] && inDomain(id)) return true;
+  for (const id in oldStates) if (!(id in newStates) && inDomain(id)) return true;
+  return false;
+}
+
+/**
+ * Lovelace's `checkStrategyShouldRegenerate` calls this on every `hass`
+ * change (dashboard, view and section strategies alike); returning `true`
+ * makes it call `generate()` again. Compares only the state objects the last
+ * render actually read — `hass.states` entries are replaced, never mutated,
+ * on change, so identity comparison is enough and cheap.
+ */
+export function shouldRegenerate(config: StrategyConfig, oldHass: HomeAssistant, newHass: HomeAssistant): boolean {
+  if (REGISTRY_KEYS.some((k) => oldHass[k] !== newHass[k])) return true;
+  const oldStates = oldHass.states;
+  const newStates = newHass.states;
+  if (!oldStates || !newStates || oldStates === newStates) return false;
+  const entry = watches.get(strategyKey(config));
+  if (!entry) return false;
+  const { entities, domains, all_states } = entry.watch;
+  if (entities.some((id) => oldStates[id] !== newStates[id])) return true;
+  if (domains.length > 0 && domainChanged(domains, oldStates, newStates)) return true;
+  return all_states && Date.now() - entry.renderedAt >= ALL_STATES_MIN_INTERVAL_MS;
 }
 
 /**
@@ -347,6 +424,7 @@ export function createStrategyGenerate(buildErrorResult: (error: JinjaboardWsErr
 export function defineSimpleStrategy(tagName: string): void {
   class SimpleStrategy extends HTMLElement {
     static generate = createStrategyGenerate((error) => ({ cards: [errorCard(error)] }));
+    static shouldRegenerate = shouldRegenerate;
   }
   customElements.define(tagName, SimpleStrategy);
 }

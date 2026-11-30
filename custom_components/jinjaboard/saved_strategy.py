@@ -41,6 +41,8 @@ SAVED_STRATEGY_SCHEMA = vol.Schema(
         vol.Optional("globals"): vol.Any(dict, str),
         vol.Optional("macros"): [str],
         vol.Optional("debug"): vol.Any(bool, str, [str]),
+        # Re-render when an entity the template read changes (opt-in).
+        vol.Optional("live_update", default=False): bool,
     },
     extra=vol.ALLOW_EXTRA,
 )

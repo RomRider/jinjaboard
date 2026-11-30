@@ -13,7 +13,7 @@ from typing import Any
 from homeassistant.components.lovelace.const import LOVELACE_DATA
 from homeassistant.core import HomeAssistant
 
-_STRATEGY_KEYS = ("template", "globals", "macros", "debug")
+_STRATEGY_KEYS = ("template", "globals", "macros", "debug", "live_update")
 
 
 def default_dashboard(hass: HomeAssistant):
