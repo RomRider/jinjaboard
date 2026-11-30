@@ -134,6 +134,10 @@ async def handle_render(
     debug_requested = bool(strategy.get("debug")) and connection.user.is_admin
     debug_trace: dict[str, Any] | None = {} if debug_requested else None
     render_started = time.monotonic() if debug_requested else None
+    # `live_update` (opt-in, default off): collect which entities/domains the
+    # render read, so the frontend's `shouldRegenerate` can re-run
+    # `generate()` when one of them changes. Off skips the collection entirely.
+    watch: dict[str, Any] | None = {} if strategy["live_update"] else None
 
     try:
         path = resolve_config_path(hass, relative_path)
@@ -178,6 +182,7 @@ async def handle_render(
             user_vars,
             client_vars,
             debug_trace,
+            watch,
         )
     except JinjaboardPathError as err:
         # Raised here (rather than only by the resolve_config_path call
@@ -234,24 +239,22 @@ async def handle_render(
         )
         return
 
+    # Bare result unless there's something to attach — keeps a static
+    # (no state reads) or non-`live_update` render's response unchanged.
+    envelope: dict[str, Any] = {"config": result}
+    if watch and (watch["entities"] or watch["domains"] or watch["all_states"]):
+        envelope["watch"] = watch
     if debug_requested:
         assert debug_trace is not None
         assert render_started is not None
         duration_ms = round((time.monotonic() - render_started) * 1000, 1)
         origins: dict[str, str] = {}
         _walk_origins(result, "", debug_trace.get("origin_by_id", {}), origins)
-        connection.send_result(
-            msg["id"],
-            {
-                "config": result,
-                "debug": {
-                    "duration_ms": duration_ms,
-                    "root_path": debug_trace.get("root_path", ""),
-                    "raw_texts": debug_trace.get("raw_texts", {}),
-                    "include_vars": debug_trace.get("include_vars", {}),
-                    "origins": origins,
-                },
-            },
-        )
-    else:
-        connection.send_result(msg["id"], result)
+        envelope["debug"] = {
+            "duration_ms": duration_ms,
+            "root_path": debug_trace.get("root_path", ""),
+            "raw_texts": debug_trace.get("raw_texts", {}),
+            "include_vars": debug_trace.get("include_vars", {}),
+            "origins": origins,
+        }
+    connection.send_result(msg["id"], envelope if len(envelope) > 1 else result)

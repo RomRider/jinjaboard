@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import threading
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, cast
 
@@ -11,7 +12,7 @@ import jinja2.exceptions
 import yaml
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import TemplateError
-from homeassistant.helpers.template import Template
+from homeassistant.helpers.template import RenderInfo, Template
 from homeassistant.util.async_ import run_callback_threadsafe
 from jinja2.utils import Namespace
 
@@ -31,6 +32,16 @@ __all__ = [
     "JinjaboardYamlError",
     "render_template",
 ]
+
+# Per-render accumulator for `live_update` dependency tracking: when set (by
+# `render_template`'s `watch` param), every Jinja render in the tree appends
+# its HA `RenderInfo` here. A ContextVar rather than another threaded param:
+# `run_callback_threadsafe` schedules via `loop.call_soon_threadsafe`, which
+# runs the callback in a copy of the *worker thread's* context, so a value
+# set in `render_template` (executor thread) is visible on the loop side.
+_render_infos: ContextVar[list[RenderInfo] | None] = ContextVar(
+    "jinjaboard_render_infos", default=None
+)
 
 
 def _lineno_from_jinja_error(original: BaseException) -> int | None:
@@ -363,20 +374,32 @@ def _render_jinja_on_loop(
     prepared = _reindent_standalone_expressions(_blank_out_comment_lines(source))
     marked = mark_source_lines(prepared) if line_map is not None else None
     template = Template(marked if marked is not None else prepared, hass)
-    try:
-        rendered = template.async_render(
-            {
-                "jjb": Namespace(
-                    globals=Namespace(global_vars or {}),
-                    inc=Namespace(inc_vars or {}),
-                    macros=Namespace(macro_vars or {}),
-                    user=Namespace(user_vars or {}),
-                    client=Namespace(client_vars or {}),
-                )
-            },
-            parse_result=False,
-            strict=True,
+    variables = {
+        "jjb": Namespace(
+            globals=Namespace(global_vars or {}),
+            inc=Namespace(inc_vars or {}),
+            macros=Namespace(macro_vars or {}),
+            user=Namespace(user_vars or {}),
+            client=Namespace(client_vars or {}),
         )
+    }
+    render_infos = _render_infos.get()
+    try:
+        # A static template reads no state, and `async_render_to_info`
+        # strips a static result where `async_render` doesn't — keep the
+        # plain path for it so output is identical either way.
+        if render_infos is None or template.is_static:
+            rendered = template.async_render(
+                variables, parse_result=False, strict=True
+            )
+        else:
+            # Same render, but HA records which entities/domains it read
+            # (what template entities use to know when to re-render).
+            info = template.async_render_to_info(
+                variables, parse_result=False, strict=True
+            )
+            render_infos.append(info)
+            rendered = info.result()  # re-raises a captured TemplateError
     except TemplateError as err:
         raise JinjaboardTemplateError(str(err), line=_extract_lineno(err)) from err
 
@@ -674,6 +697,7 @@ def render_template(
     user_vars: dict[str, Any] | None = None,
     client_vars: dict[str, Any] | None = None,
     debug_trace: dict[str, Any] | None = None,
+    watch: dict[str, Any] | None = None,
 ) -> Any:
     """Render `source` (the file at `path`) as YAML with embedded Jinja.
 
@@ -714,12 +738,43 @@ def render_template(
     `"raw_texts"` for the `debug:` WS response envelope — see
     `_render_and_parse`'s docstring. Existing callers that don't pass it
     are unaffected (default `None`, nothing collected).
+
+    `watch`, when not `None`, is filled in with what the whole render tree
+    read from the state machine — `entities`/`domains` (sorted lists) and
+    `all_states` (bool) — merged from each Jinja render's HA `RenderInfo`,
+    for the frontend's `shouldRegenerate` (`live_update`).
     """
-    with render_scope():
-        return _render_template_in_scope(
-            hass, path, source, global_vars, macro_paths, user_vars, client_vars,
-            debug_trace,
-        )
+    infos: list[RenderInfo] | None = [] if watch is not None else None
+    token = _render_infos.set(infos)
+    try:
+        with render_scope():
+            return _render_template_in_scope(
+                hass, path, source, global_vars, macro_paths, user_vars,
+                client_vars, debug_trace,
+            )
+    finally:
+        _render_infos.reset(token)
+        if watch is not None and infos is not None:
+            watch.update(_merge_render_infos(infos))
+
+
+def _merge_render_infos(infos: list[RenderInfo]) -> dict[str, Any]:
+    """Union every render's dependencies. `domains_lifecycle` (e.g.
+    `states.light | count`) folds into `domains`: the frontend compares
+    `hass.states` entries, so an entity appearing/disappearing in a domain
+    is caught by the same per-domain check as a state change."""
+    entities: set[str] = set()
+    domains: set[str] = set()
+    all_states = False
+    for info in infos:
+        entities |= info.entities
+        domains |= info.domains | info.domains_lifecycle
+        all_states = all_states or info.all_states or info.all_states_lifecycle
+    return {
+        "entities": sorted(entities),
+        "domains": sorted(domains),
+        "all_states": all_states,
+    }
 
 
 def _render_template_in_scope(

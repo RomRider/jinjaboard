@@ -18,6 +18,7 @@ works for whole dashboards, single views, or single sections.
 - [Variables](#variables)
 - [Splitting across files](#splitting-across-files)
 - [Macros](#macros)
+- [Live updates](#live-updates)
 - [Keeping a card's own live templates](#keeping-a-cards-own-live-templates)
 - [Debugging](#debugging)
 - [Examples](#examples)
@@ -77,8 +78,8 @@ That editor edits the dashboard's strategy directly, so **don't** put
 found". Every strategy example below uses this same format. In a YAML-mode
 dashboard file, or on a view or section, the same keys go under `strategy:`.
 
-The dashboard is rendered each time you open or reload it. It doesn't
-update live when entity states change.
+The dashboard is rendered each time you open or reload it. To also
+re-render when an entity state changes, see [Live updates](#live-updates).
 
 > [!TIP]
 > The extension doesn't matter. Naming files `.yaml.j2` makes editors like
@@ -233,6 +234,32 @@ If a line contains nothing but the macro call (like the one above),
 multi-line output is indented to match automatically. Every macro name must
 be unique across all your macro files. Macros can use `jjb.globals`,
 `jjb.user` and `jjb.client`, but not `jjb.inc`.
+
+## Live updates
+
+Add `live_update: true` next to `template:` and the dashboard re-renders by
+itself, with no page reload, whenever a state your template reads changes:
+
+```yaml
+strategy:
+  type: custom:jinjaboard
+  template: jinjaboard/home.yaml
+  live_update: true
+```
+
+```yaml
+# jinjaboard/home.yaml
+{% if is_state('binary_sensor.door', 'on') %}
+- type: tile
+  entity: binary_sensor.door
+{% endif %}
+```
+
+Only the strategy that read the state is re-rendered, so put frequently
+changing parts in a [templated section](#templated-views-and-sections)
+rather than the whole dashboard. A template that loops over every state
+(`states | ...`) re-renders at most once a minute; `now()` alone never
+triggers a re-render.
 
 ## Keeping a card's own live templates
 

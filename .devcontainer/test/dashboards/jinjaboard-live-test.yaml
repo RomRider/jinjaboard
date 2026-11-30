@@ -1,0 +1,28 @@
+# Manual check for `live_update`: toggle switch.decorative_lights and the
+# strategy-generated parts re-render in place (no reload).
+views:
+  - title: View strategy
+    path: view
+    strategy:
+      type: custom:jinjaboard
+      template: test/jinjaboard/live/cards.yaml.j2
+      live_update: true
+  - title: Sections
+    path: sections
+    type: sections
+    sections:
+      - type: grid
+        cards:
+          - type: markdown
+            content: A normal, non-templated section (should never re-render).
+          - type: entities
+            entities:
+              - switch.decorative_lights
+      - strategy:
+          type: custom:jinjaboard
+          template: test/jinjaboard/live/cards.yaml.j2
+          live_update: true
+      - strategy:
+          type: custom:jinjaboard
+          template: test/jinjaboard/live/cards.yaml.j2
+          # Control: no `live_update`, so must NOT re-render on toggle.

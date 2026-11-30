@@ -1,0 +1,12 @@
+# Live update: the tile below appears/disappears as switch.decorative_lights
+# toggles, without a page reload. `now()` shows when this was last rendered.
+cards:
+  - type: markdown
+    content: "Rendered {{ now().strftime('%H:%M:%S.%f')[:-3] }} — switch is {{ states('switch.decorative_lights') }}"
+{% if is_state('switch.decorative_lights', 'on') %}
+  - type: tile
+    entity: light.bed_light
+{% endif %}
+  - type: entities
+    entities:
+      - switch.decorative_lights

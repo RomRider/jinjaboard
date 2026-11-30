@@ -1,0 +1,5 @@
+# `live_update` with a whole-dashboard strategy.
+strategy:
+  type: custom:jinjaboard
+  template: test/jinjaboard/live/dashboard.yaml.j2
+  live_update: true

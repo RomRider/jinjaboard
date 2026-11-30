@@ -96,9 +96,10 @@ After editing `src/*.ts`, run `npm run build` and then either restart HA or
 just reload the browser page — the built JS is served from disk on every
 request, no restart needed for frontend-only changes.
 
-Two dashboards are pre-configured via `configuration.yaml`'s `lovelace:
+Dashboards are pre-configured via `configuration.yaml`'s `lovelace:
 dashboards:` block (YAML mode, `.devcontainer/test/dashboards/*.yaml`) —
-`/jinjaboard-test` and `/jinjaboard-includes-test` — so manual verification
+e.g. `/jinjaboard-test`, `/jinjaboard-includes-test`, and
+`/jinjaboard-live-test` (toggle `switch.decorative_lights`) — so manual verification
 needs zero setup; no more hand-creating a dashboard through the UI or
 scripting `lovelace/config/save` WS calls. **Caveat**: `configuration.yaml`
 itself is mounted as a single-*file* bind
@@ -569,6 +570,53 @@ separate identity past an `!include_dir_merge_*` boundary, per the
 that's guaranteed correct. `Result` only narrows using whichever path
 selectors are present in a (possibly mixed) `debug` list; raw output is
 shown for the union of both kinds.
+
+### Live updates (`live_update`, opt-in)
+
+Re-rendering on state change uses Lovelace's own hook, not a backend push:
+`checkStrategyShouldRegenerate` (home-assistant-frontend `strategies/
+get-strategy.ts`) calls an optional static `shouldRegenerate(config,
+oldHass, newHass)` on dashboard/view/section strategy classes on every
+`hass` change, and re-runs `generate()` when it returns true (falling back
+to comparing `registryDependencies`, default `entities/devices/areas/
+floors`, which our `shouldRegenerate` keeps). A backend subscription was
+considered and rejected: Lovelace has no API to accept a pushed config, so
+the frontend would still need to trigger regeneration (racy via
+`shouldRegenerate`, or private `config-refresh`/broadcast
+`lovelace_updated` events), and the browser already receives every state
+change anyway.
+
+Backend: `_render_jinja_on_loop` uses `Template.async_render_to_info`
+(the `RenderInfo` mechanism HA's template entities use) instead of
+`async_render` when `render_template(..., watch={})` is collecting, and
+merges every render in the tree (root, includes, `globals:` values; macro
+bodies run inside their caller's render) into `entities`/`domains`/
+`all_states`. The collector is a `ContextVar` set in `render_template`,
+which reaches the loop-side render because `run_callback_threadsafe`'s
+`call_soon_threadsafe` copies the worker thread's context. Static
+templates keep plain `async_render` (`async_render_to_info` strips a static
+result, `async_render` doesn't). `websocket.py` attaches `watch` to the
+`{config, ...}` envelope only when non-empty, so static renders and
+strategies without `live_update: true` (saved config; defaults to false in
+`SAVED_STRATEGY_SCHEMA`, so existing dashboards behave exactly as before)
+keep the bare response.
+
+Frontend (`strategy-common.ts`): `generate()` stores the last `watch` per
+strategy, keyed by `strategyKey` — sorted-key JSON after flattening the
+legacy `{type, options}` shape, since `shouldRegenerate` receives the raw
+saved config while `generate()` gets the flattened one. Comparison is by
+`hass.states[id]` object identity (replaced, never mutated, on change).
+`all_states` is limited to once per `ALL_STATES_MIN_INTERVAL_MS` (60s,
+like HA's own `ALL_STATES_RATE_LIMIT`); `RenderInfo.has_time` (`now()`) is
+deliberately not tracked.
+
+Verified live (Playwright, Chromium, `/jinjaboard-live-test` and
+`/jinjaboard-live-dashboard-test`): regeneration rebuilds every card the
+regenerated strategy produced (a section strategy rebuilds only its own
+section; other sections keep their elements), the view height and card
+count never collapse mid-update, and a markdown card can be blank for
+1-2 frames while it re-renders. Unrelated state changes cause zero
+`jinjaboard/render` calls.
 
 ### Template allowlist (`template_allowlist.py`)
 

@@ -35,3 +35,15 @@ lovelace:
       title: JinjaBoard Errors Test
       icon: mdi:alert-decagram
       show_in_sidebar: true
+    jinjaboard-live-test:
+      mode: yaml
+      filename: test/dashboards/jinjaboard-live-test.yaml
+      title: JinjaBoard Live Update Test
+      icon: mdi:refresh-auto
+      show_in_sidebar: true
+    jinjaboard-live-dashboard-test:
+      mode: yaml
+      filename: test/dashboards/jinjaboard-live-dashboard-test.yaml
+      title: JinjaBoard Live Dashboard Test
+      icon: mdi:refresh-auto
+      show_in_sidebar: true

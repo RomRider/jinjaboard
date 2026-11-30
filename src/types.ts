@@ -79,8 +79,9 @@ export interface JinjaboardDebugInfo {
 }
 
 /**
- * The `jinjaboard/render` result shape when `debug` was honored (a truthy
- * request value *and* an admin connection) — otherwise the bare parsed
+ * The `jinjaboard/render` result shape when there's anything to attach:
+ * `debug` when honored (a truthy request value *and* an admin connection),
+ * `watch` when `live_update` found state reads — otherwise the bare parsed
  * config is returned exactly as before, unwrapped. Callers must check the
  * actual response shape (see `isDebugEnvelope` in strategy-common.ts)
  * rather than assume the wrapped shape just because `debug` was requested,
@@ -88,7 +89,20 @@ export interface JinjaboardDebugInfo {
  */
 export interface JinjaboardDebugEnvelope {
   config: unknown;
-  debug: JinjaboardDebugInfo;
+  debug?: JinjaboardDebugInfo;
+  watch?: JinjaboardWatch;
+}
+
+/**
+ * What a render read from the state machine (HA's `RenderInfo`, merged over
+ * the whole render tree) — sent for `live_update: true` whenever
+ * non-empty. `shouldRegenerate` re-runs `generate()` when any of it changes.
+ */
+export interface JinjaboardWatch {
+  entities: string[];
+  domains: string[];
+  /** The template iterated every state (e.g. `states | ...`). */
+  all_states: boolean;
 }
 
 /**
@@ -99,6 +113,13 @@ export interface JinjaboardDebugEnvelope {
  */
 export interface HomeAssistant {
   callWS<T>(msg: object): Promise<T>;
+  /** Entity states; each object is replaced (new identity) when it changes. */
+  states?: Record<string, unknown>;
+  /** Registries — compared by identity for the default regenerate check. */
+  entities?: unknown;
+  devices?: unknown;
+  areas?: unknown;
+  floors?: unknown;
   language?: string;
   themes?: { darkMode?: boolean };
   /** The current panel's URL path — for a dashboard, its `url_path`. */
@@ -130,4 +151,9 @@ export interface StrategyConfig {
    * backend returns the ordinary bare result for anyone else.
    */
   debug?: boolean | string | string[];
+  /**
+   * Re-render when an entity the template read changes (default `false`).
+   * Enforced backend-side: unless `true`, it reports nothing to watch.
+   */
+  live_update?: boolean;
 }
