@@ -1,0 +1,5 @@
+# Authorized itself (under errors/), but includes a real, valid card file
+# from includes/, which the errors/ allowlist entry doesn't cover. Every
+# included file must be authorized too.
+cards:
+  - !include ../includes/header.yaml.j2

@@ -304,15 +304,16 @@ def _render_included_file(
     # paths are refused even inside an authorized folder: an include's path
     # may come from an expression, and no dashboard needs HA's credential
     # stores (see tag_guard.py).
+    display_path = config_relative_display_path(loader.hass, target)
     if is_sensitive_path(loader.hass, target):
         raise JinjaboardPathError(
-            f"Line {node_line}: {relative_path!r} is secrets.yaml or inside a "
-            "hidden file/folder (e.g. .storage), which includes can never reach"
+            f"Line {node_line}: included file '{display_path}' can't be read: "
+            "includes never reach secrets.yaml or hidden files/folders "
+            "(e.g. .storage), even inside an authorized folder"
         )
     if not is_path_authorized(loader.hass, target):
         raise JinjaboardNotAuthorizedError(
-            f"Line {node_line}: included file "
-            f"'{config_relative_display_path(loader.hass, target)}' is not on "
+            f"Line {node_line}: included file '{display_path}' is not on "
             "JinjaBoard's authorized files list. Add it (or its folder) in "
             "Settings → Devices & Services → JinjaBoard → Configure."
         )
@@ -375,9 +376,7 @@ def _render_included_file(
         # config-dir-relative path, so `origin_by_id`'s values must match
         # it exactly for `websocket.py`'s `origins` map to ever correlate
         # with a `raw_texts` entry.
-        loader.debug_trace.setdefault("origin_by_id", {})[id(value)] = (
-            config_relative_display_path(loader.hass, target)
-        )
+        loader.debug_trace.setdefault("origin_by_id", {})[id(value)] = display_path
 
     return value
 

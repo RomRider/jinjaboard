@@ -100,3 +100,24 @@ views:
       template: test/jinjaboard/errors/noop_root.yaml.j2
       macros:
         - test/jinjaboard/hello.yaml.j2
+
+  - title: Include Not Authorized
+    icon: mdi:link-lock
+    strategy:
+      type: custom:jinjaboard
+      # The template itself is authorized, but it `!include`s an existing,
+      # valid card file outside the authorized errors/ prefix — every
+      # included file must be on the allowlist too, not just the top-level
+      # template: (template_not_authorized, naming the included file).
+      template: test/jinjaboard/errors/include_not_authorized.yaml.j2
+
+  - title: Include Reaches secrets.yaml
+    icon: mdi:key-alert
+    strategy:
+      type: custom:jinjaboard
+      # !include_dir_list of an authorized folder that contains a (fake)
+      # secrets.yaml: includes never reach secrets.yaml or hidden folders,
+      # even inside an authorized folder, and folder includes check every
+      # file they find (path_traversal). "this-must-never-render" on the
+      # page means the block is broken.
+      template: test/jinjaboard/errors/include_secrets_folder.yaml.j2
