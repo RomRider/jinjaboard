@@ -490,12 +490,17 @@ just the last `.`-segment like real HA's single `os.path.splitext`.
 
 ### Error codes
 
-WS errors use a fixed set of codes (`path_missing`, `path_traversal`,
-`template_not_authorized`, `include_not_found`, `template_error`,
-`yaml_parse_error`, and the not-yet-triggerable `render_timeout`), sent via
-`connection.send_error`, so the frontend can branch and show a specific
-message instead of a blank dashboard. Keep `websocket.py`'s error-code table
-and `src/types.ts`'s `JinjaboardErrorCode` union in sync by hand.
+WS errors use a fixed set of codes (`strategy_not_found`,
+`invalid_strategy`, `path_missing`, `path_traversal`,
+`template_not_authorized`, `include_not_found`, `globals_error`,
+`template_error`, `yaml_parse_error`), sent via `connection.send_error`, so
+the frontend can branch and show a specific message instead of a blank
+dashboard. Keep `websocket.py`'s `send_error` calls and `src/types.ts`'s
+`JinjaboardErrorCode` union in sync by hand. Any other code (HA's own
+`unknown_error`, or `timeout` for a `TimeoutError` escaping the handler —
+see `websocket_api/connection.py`'s `async_handle_exception`) gets the
+frontend's generic error card. There's no render-timeout guard yet; when one
+is added, give it a code here and an entry in `ERROR_PRESENTATIONS`.
 
 ### Debug envelope: a conditional response shape
 
