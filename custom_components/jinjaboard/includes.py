@@ -33,7 +33,6 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from homeassistant.core import HomeAssistant
 
 from .errors import (
     JinjaboardIncludeError,
@@ -48,6 +47,7 @@ from .path_guard import (
     is_sensitive_path,
     resolve_config_path,
 )
+from .render_context import RenderContext
 from .source_lines import source_line_for
 from .tag_guard import (
     INCLUDE_TAGS,
@@ -74,24 +74,11 @@ _DIR_INCLUDE_PATTERNS = ("*.yaml", "*.yml", "*.yaml.j2", "*.yml.j2")
 # HA's single `os.path.splitext` (which would leave `foo.yaml`).
 _TEMPLATE_EXTENSIONS = (".yaml.j2", ".yml.j2", ".yaml", ".yml", ".j2")
 
-# (hass, path, source, global_vars, inc_vars, macro_vars, user_vars,
-# client_vars, include_stack, debug_trace) -> parsed result. Injected
+# (ctx, path, source, inc_vars, include_stack) -> parsed result. Injected
 # rather than imported from template_engine.py to avoid a circular import:
 # template_engine.py imports parse_with_includes() from this module.
 RenderAndParse = Callable[
-    [
-        HomeAssistant,
-        Path,
-        str,
-        "dict[str, Any] | None",
-        "dict[str, Any] | None",
-        "dict[str, Any] | None",
-        "dict[str, Any] | None",
-        "dict[str, Any] | None",
-        "list[Path]",
-        "dict[str, Any] | None",
-    ],
-    Any,
+    [RenderContext, Path, str, "dict[str, Any] | None", "list[Path]"], Any
 ]
 
 
@@ -146,29 +133,19 @@ class _JinjaboardYamlLoader(yaml.SafeLoader):
         self,
         stream: Any,
         *,
-        hass: HomeAssistant,
+        ctx: RenderContext,
         current_dir: Path,
-        global_vars: dict[str, Any] | None,
         inc_vars: dict[str, Any] | None,
-        macro_vars: dict[str, Any] | None,
-        user_vars: dict[str, Any] | None,
-        client_vars: dict[str, Any] | None,
         include_stack: list[Path],
         render_and_parse: RenderAndParse,
-        debug_trace: dict[str, Any] | None,
         line_map: list[int] | None,
     ) -> None:
         super().__init__(stream)
-        self.hass = hass
+        self.ctx = ctx
         self.current_dir = current_dir
-        self.global_vars = global_vars
         self.inc_vars = inc_vars
-        self.macro_vars = macro_vars
-        self.user_vars = user_vars
-        self.client_vars = client_vars
         self.include_stack = include_stack
         self.render_and_parse = render_and_parse
-        self.debug_trace = debug_trace
         self.line_map = line_map
 
     def construct_scalar(self, node: yaml.ScalarNode) -> Any:  # type: ignore[override]
@@ -186,44 +163,31 @@ class _JinjaboardYamlLoader(yaml.SafeLoader):
 
 
 def parse_with_includes(
-    hass: HomeAssistant,
+    ctx: RenderContext,
     text: str,
     current_dir: Path,
-    global_vars: dict[str, Any] | None,
     inc_vars: dict[str, Any] | None,
-    macro_vars: dict[str, Any] | None,
-    user_vars: dict[str, Any] | None,
-    client_vars: dict[str, Any] | None,
     include_stack: list[Path],
     render_and_parse: RenderAndParse,
-    debug_trace: dict[str, Any] | None,
     line_map: list[int] | None = None,
 ) -> Any:
     """Parse `text` (already Jinja-rendered), resolving include tags.
 
     `current_dir` is the directory of the file `text` came from — `!include`
     targets inside it resolve relative to this directory, matching real HA.
-    `global_vars` (the dashboard's `globals:`, exposed as `jjb.globals`),
-    `macro_vars` (the dashboard's `macros:`, exposed as `jjb.macros`),
-    `user_vars` (`jjb.user`), and `client_vars` (`jjb.client`) are all
-    carried through unchanged; `inc_vars` (exposed as `jjb.inc`) is what a
-    nested `!include ... vars:` layers on top of, in `_render_included_file`
-    below.
+    `ctx` is carried through unchanged; `inc_vars` (exposed as `jjb.inc`) is
+    what a nested `!include ... vars:` layers on top of, in
+    `_render_included_file` below.
     """
 
     def _make_loader(stream: Any) -> _JinjaboardYamlLoader:
         return _JinjaboardYamlLoader(
             stream,
-            hass=hass,
+            ctx=ctx,
             current_dir=current_dir,
-            global_vars=global_vars,
             inc_vars=inc_vars,
-            macro_vars=macro_vars,
-            user_vars=user_vars,
-            client_vars=client_vars,
             include_stack=include_stack,
             render_and_parse=render_and_parse,
-            debug_trace=debug_trace,
             line_map=line_map,
         )
 
@@ -304,14 +268,14 @@ def _render_included_file(
     # paths are refused even inside an authorized folder: an include's path
     # may come from an expression, and no dashboard needs HA's credential
     # stores (see tag_guard.py).
-    display_path = config_relative_display_path(loader.hass, target)
-    if is_sensitive_path(loader.hass, target):
+    display_path = config_relative_display_path(loader.ctx.hass, target)
+    if is_sensitive_path(loader.ctx.hass, target):
         raise JinjaboardPathError(
             f"Line {node_line}: included file '{display_path}' can't be read: "
             "includes never reach secrets.yaml or hidden files/folders "
             "(e.g. .storage), even inside an authorized folder"
         )
-    if not is_path_authorized(loader.hass, target):
+    if not is_path_authorized(loader.ctx.hass, target):
         raise JinjaboardNotAuthorizedError(
             f"Line {node_line}: included file '{display_path}' is not on "
             "JinjaBoard's authorized files list. Add it (or its folder) in "
@@ -331,16 +295,7 @@ def _render_included_file(
 
     try:
         value = loader.render_and_parse(
-            loader.hass,
-            target,
-            source,
-            loader.global_vars,
-            inc_vars,
-            loader.macro_vars,
-            loader.user_vars,
-            loader.client_vars,
-            [*loader.include_stack, target],
-            loader.debug_trace,
+            loader.ctx, target, source, inc_vars, [*loader.include_stack, target]
         )
     except (
         JinjaboardTemplateError,
@@ -354,7 +309,8 @@ def _render_included_file(
         ) + err.args[1:]
         raise
 
-    if loader.debug_trace is not None and isinstance(value, (dict, list)):
+    debug_trace = loader.ctx.debug_trace
+    if debug_trace is not None and isinstance(value, (dict, list)):
         # Tags this include's resolved value by Python object identity so
         # `websocket.py` can later attribute a dot-path in the *final*
         # parsed result back to the file it came from — object identity
@@ -376,7 +332,7 @@ def _render_included_file(
         # config-dir-relative path, so `origin_by_id`'s values must match
         # it exactly for `websocket.py`'s `origins` map to ever correlate
         # with a `raw_texts` entry.
-        loader.debug_trace.setdefault("origin_by_id", {})[id(value)] = display_path
+        debug_trace.setdefault("origin_by_id", {})[id(value)] = display_path
 
     return value
 
@@ -385,7 +341,7 @@ def _resolve_dir(
     loader: _JinjaboardYamlLoader, node: yaml.Node
 ) -> tuple[Path, dict[str, Any] | None]:
     relative_path, extra_vars = _parse_include_args(loader, node)
-    target = resolve_config_path(loader.hass, relative_path, base_dir=loader.current_dir)
+    target = resolve_config_path(loader.ctx.hass, relative_path, base_dir=loader.current_dir)
     return target, extra_vars
 
 
@@ -406,7 +362,7 @@ def _include_dir_files(
 
 def _construct_include(loader: _JinjaboardYamlLoader, node: yaml.Node) -> Any:
     relative_path, extra_vars = _parse_include_args(loader, node)
-    target = resolve_config_path(loader.hass, relative_path, base_dir=loader.current_dir)
+    target = resolve_config_path(loader.ctx.hass, relative_path, base_dir=loader.current_dir)
     return _render_included_file(loader, node, target, relative_path, extra_vars)
 
 
