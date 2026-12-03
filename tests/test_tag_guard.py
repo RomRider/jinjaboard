@@ -91,7 +91,7 @@ async def test_forged_private_tag_is_rejected(hass: HomeAssistant, write_templat
 
 
 async def test_expression_may_still_supply_include_path(
-    hass: HomeAssistant, write_template
+    hass: HomeAssistant, config_entry, write_template
 ) -> None:
     write_template("cards/kitchen.yaml.j2", "type: tile\n")
     root = write_template("root.yaml.j2", "card: !include cards/{{ jjb.globals.room }}.yaml.j2\n")
@@ -134,15 +134,25 @@ async def test_jinja_string_literal_comparison_unaffected(
 
 
 @pytest.mark.parametrize(
-    "target", ["../.storage/auth", "../secrets.yaml", "../.cloud/x.yaml"]
+    "include",
+    [
+        "!include ../.storage/auth",
+        "!include ../secrets.yaml",
+        "!include ../.cloud/x.yaml",
+        # Folder includes: every file found is checked, not just the folder.
+        "!include_dir_named ../packages",
+        "!include_dir_list ../.cloud",
+    ],
 )
 async def test_include_cannot_reach_sensitive_paths(
-    hass: HomeAssistant, write_template, target
+    hass: HomeAssistant, config_entry, write_template, include
 ) -> None:
+    """Refused even though `config_entry` authorizes the whole config dir."""
     write_template(".storage/auth", FAKE_AUTH)
     write_template("secrets.yaml", "pw: x\n")
+    write_template("packages/secrets.yaml", "pw: x\n")
     write_template(".cloud/x.yaml", "a: 1\n")
-    root = write_template("dash/root.yaml.j2", f"x: !include {target}\n")
+    root = write_template("dash/root.yaml.j2", f"x: {include}\n")
     with pytest.raises(JinjaboardPathError):
         render_template(hass, root, root.read_text())
 

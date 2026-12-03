@@ -192,11 +192,11 @@ async def handle_render(
         connection.send_error(msg["id"], "include_not_found", str(err))
         return
     except JinjaboardNotAuthorizedError as err:
-        # A `globals:` file path or a `macros:` entry that resolves outside
-        # the admin's allowlist — same code as the top-level `template:`
-        # check above (`is_path_authorized`), since both mean "this path
-        # isn't on JinjaBoard's authorized files list"; `str(err)` already
-        # names which kind of path failed.
+        # A `globals:` file path, a `macros:` entry, or an `!include`d file
+        # outside the admin's allowlist — same code as the top-level
+        # `template:` check above (`is_path_authorized`), since both mean
+        # "this path isn't on JinjaBoard's authorized files list";
+        # `str(err)` already names which file failed.
         connection.send_error(msg["id"], "template_not_authorized", str(err))
         return
     except JinjaboardGlobalsError as err:

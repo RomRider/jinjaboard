@@ -37,9 +37,12 @@ works for whole dashboards, single views, or single sections.
 3. **Authorize your template files.** Nothing renders until an admin allows
    it. Go to **Settings → Devices & Services → JinjaBoard → Configure** and
    add a file or a folder (paths are relative to your config directory,
-   e.g. `jinjaboard`). This list applies to every `template:`, `globals:`
-   file and `macros:` entry; files those pull in with `!include` don't need
-   their own entry.
+   e.g. `jinjaboard`). Every file JinjaBoard reads must be on this list:
+   `template:`, `globals:` and `macros:` files, and every file pulled in with
+   `!include`. Authorizing a folder covers everything inside it, so keeping
+   all your templates in one folder means a single entry. You can authorize
+   the whole config folder, but Home Assistant will then show a warning in
+   **Settings → Repairs**.
 
 ## Quick start
 
@@ -193,8 +196,10 @@ views:
   override them.
 - Folder includes are recursive and pick up `.yaml`, `.yml`, `.yaml.j2` and
   `.yml.j2` files. Hidden files are skipped.
+- Included files must be authorized like templates (see
+  [Installation](#installation), step 3).
 - Includes can't reach outside your config directory, `secrets.yaml`, or
-  hidden folders like `.storage`.
+  hidden folders like `.storage`, even inside an authorized folder.
 - `!include` tags must be written in the template itself. An `!include`
   that comes out of a variable or entity state is rejected.
 - Each file's output is limited to 256 KiB. If a large loop hits that limit,
@@ -325,7 +330,7 @@ card instead of going blank:
 
 | Code                      | Meaning                                                                                       |
 | ------------------------- | --------------------------------------------------------------------------------------------- |
-| `template_not_authorized` | The file isn't on the authorized list (see [Installation](#installation), step 3)             |
+| `template_not_authorized` | A template, include, `macros:` or `globals:` file isn't on the authorized list (see [Installation](#installation), step 3) |
 | `strategy_not_found`      | The strategy config hasn't been saved yet, or you can't view this dashboard                  |
 | `invalid_strategy`        | The strategy config is invalid, e.g. `template:` is missing                                  |
 | `path_missing`            | The template file doesn't exist                                                               |

@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 
 from custom_components.jinjaboard.const import CONF_ALLOWED_TEMPLATES, DOMAIN
 from custom_components.jinjaboard.path_guard import resolve_config_path
-from custom_components.jinjaboard.template_allowlist import is_path_authorized
+from custom_components.jinjaboard.template_allowlist import (
+    WHOLE_CONFIG_DIR_ISSUE,
+    is_path_authorized,
+)
 
 
 async def _setup_entry(hass: HomeAssistant, entries: list[dict]) -> MockConfigEntry:
@@ -65,3 +70,28 @@ async def test_stale_entry_outside_config_dir_is_ignored(hass: HomeAssistant) ->
     await _setup_entry(hass, [{"path": "../../../etc", "is_dir": True}])
 
     assert is_path_authorized(hass, resolve_config_path(hass, "home.yaml.j2")) is False
+
+
+@pytest.mark.parametrize(("path", "warns"), [("", True), (".", True), ("dashboards", False)])
+async def test_whole_config_dir_entry_raises_repairs_warning(
+    hass: HomeAssistant, path: str, warns: bool
+) -> None:
+    await _setup_entry(hass, [{"path": path, "is_dir": True}])
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, WHOLE_CONFIG_DIR_ISSUE)
+    assert (issue is not None) is warns
+
+
+async def test_repairs_warning_follows_allowlist_changes(hass: HomeAssistant) -> None:
+    entry = await _setup_entry(hass, [{"path": "dashboards", "is_dir": True}])
+    registry = ir.async_get(hass)
+    assert registry.async_get_issue(DOMAIN, WHOLE_CONFIG_DIR_ISSUE) is None
+
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_ALLOWED_TEMPLATES: [{"path": "", "is_dir": True}]}
+    )
+    await hass.async_block_till_done()
+    assert registry.async_get_issue(DOMAIN, WHOLE_CONFIG_DIR_ISSUE) is not None
+
+    hass.config_entries.async_update_entry(entry, options={CONF_ALLOWED_TEMPLATES: []})
+    await hass.async_block_till_done()
+    assert registry.async_get_issue(DOMAIN, WHOLE_CONFIG_DIR_ISSUE) is None

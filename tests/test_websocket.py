@@ -660,21 +660,36 @@ async def test_render_rejects_macro_not_on_allowlist(
     assert response["error"]["code"] == "template_not_authorized"
 
 
-async def test_render_include_not_checked_against_allowlist(
+async def test_render_include_checked_against_allowlist(
     hass: HomeAssistant, hass_ws_client, write_template
 ) -> None:
-    """Only the top-level `template` is checked; an `!include`d file that
-    isn't itself on the allowlist is still reachable from an authorized
-    template — matches the documented "!include etc. are not filtered"
-    design, distinct from the path_traversal guard which still applies."""
+    """An authorized template can't pull in a file that isn't authorized
+    itself — every file JinjaBoard reads must be on the allowlist."""
     write_template("included.yaml.j2", "title: included\n")
     write_template("root.yaml.j2", "views:\n  - !include included.yaml.j2\n")
     await _setup_narrow_entry(hass, [{"path": "root.yaml.j2", "is_dir": False}])
 
     client = await hass_ws_client(hass)
-    await send_render(hass, client, 
+    await send_render(hass, client,
         {"type": "jinjaboard/render", "template": "root.yaml.j2"}
     )
     response = await client.receive_json()
+    assert response["success"] is False
+    assert response["error"]["code"] == "template_not_authorized"
+    assert "'included.yaml.j2'" in response["error"]["message"]
+
+
+async def test_render_include_inside_authorized_folder(
+    hass: HomeAssistant, hass_ws_client, write_template
+) -> None:
+    write_template("dash/cards/a.yaml.j2", "title: a\n")
+    write_template("dash/root.yaml.j2", "views: !include_dir_list cards\n")
+    await _setup_narrow_entry(hass, [{"path": "dash", "is_dir": True}])
+
+    client = await hass_ws_client(hass)
+    await send_render(hass, client,
+        {"type": "jinjaboard/render", "template": "dash/root.yaml.j2"}
+    )
+    response = await client.receive_json()
     assert response["success"] is True
-    assert response["result"] == {"views": [{"title": "included"}]}
+    assert response["result"] == {"views": [{"title": "a"}]}

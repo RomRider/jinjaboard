@@ -83,13 +83,14 @@ class JinjaboardGlobalsError(JinjaboardError):
 
 
 class JinjaboardNotAuthorizedError(JinjaboardError):
-    """Raised when a `globals:` file path or a `macros:` entry resolves to a
-    path that isn't on the admin's allowlist (see `template_allowlist.py`).
+    """Raised when a `globals:` file path, a `macros:` entry, or an
+    `!include`d file resolves to a path that isn't on the admin's allowlist
+    (see `template_allowlist.py`).
 
     `template:` itself is checked directly in `websocket.py::handle_render`
     (a boolean check with an early `connection.send_error`, not this
     exception) since that check happens before any executor-job hop. This
-    exception exists because `globals:`/`macros:` resolution happens deeper
+    exception exists because `globals:`/`macros:`/include resolution happens deeper
     in the render pipeline, off the event loop, where raising and letting
     `websocket.py` catch it is the only way back to the same
     `template_not_authorized` WS error code.

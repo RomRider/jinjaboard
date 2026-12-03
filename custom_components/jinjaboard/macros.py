@@ -108,11 +108,10 @@ def build_macro_namespace(
     allowlist via `template_allowlist.is_path_authorized` — `macros:` is a
     dashboard-author-controlled top-level field, the same trust boundary as
     `template:` itself, not something reached transitively from inside an
-    already-authorized file. Only the declared entry itself is checked; a
-    directory entry is then walked recursively exactly like
-    `!include_dir_named` (`includes.find_template_files`), and files found
-    underneath it are unrestricted, same "top-level entry point only"
-    reasoning `template:` already uses for its own `!include` tree.
+    already-authorized file. A directory entry is then walked recursively
+    exactly like `!include_dir_named` (`includes.find_template_files`);
+    files found underneath it are covered by that same folder entry, so
+    they need no separate check.
 
     Every macro defined in every resolved file is merged into one flat
     mapping, keyed by macro name — not by filename, so which file a macro
