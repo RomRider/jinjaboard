@@ -9,11 +9,15 @@ which is what the line-number recovery actually depends on.
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.template import Template
 
 from custom_components.jinjaboard.errors import (
     JinjaboardTemplateError,
@@ -413,3 +417,38 @@ def test_line_markers_do_not_change_rendered_output(
     trace: dict = {}
     render_template(hass, path, path.read_text(), debug_trace=trace)
     assert trace["raw_texts"]["dash.yaml.j2"] == expected
+
+
+async def test_compiles_off_loop_and_renders_on_loop(
+    hass: HomeAssistant, config_entry, write_template
+) -> None:
+    """Compiling is the slow step and must stay off the event loop; only
+    the render itself (template and macro module) runs on it."""
+    write_template("macros/m.yaml.j2", "{% macro greet(n) %}hi {{ n }}{% endmacro %}\n")
+    root = write_template("root.yaml.j2", "a: {{ jjb.macros.greet(1 + 1) }}\n")
+    compile_threads: list[int] = []
+    render_threads: list[int] = []
+    real_ensure_valid = Template.ensure_valid
+    real_ensure_compiled = Template._ensure_compiled  # noqa: SLF001
+
+    def spy_ensure_valid(self: Template) -> None:
+        if self._compiled_code is None:  # noqa: SLF001 — a real compile
+            compile_threads.append(threading.get_ident())
+        real_ensure_valid(self)
+
+    def spy_ensure_compiled(self: Template, *args: Any, **kwargs: Any) -> Any:
+        render_threads.append(threading.get_ident())
+        return real_ensure_compiled(self, *args, **kwargs)
+
+    with (
+        patch.object(Template, "ensure_valid", spy_ensure_valid),
+        patch.object(Template, "_ensure_compiled", spy_ensure_compiled),
+    ):
+        result = await hass.async_add_executor_job(
+            render_template, hass, root, root.read_text(), None, ["macros"]
+        )
+
+    assert result == {"a": "hi 2"}
+    assert len(compile_threads) == 2  # the macro file and the root template
+    assert hass.loop_thread_id not in compile_threads
+    assert render_threads and set(render_threads) == {hass.loop_thread_id}
