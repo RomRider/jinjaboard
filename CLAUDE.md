@@ -309,9 +309,13 @@ path at all (see below).
 ### Config entries carry no data
 
 The config flow (`config_flow.py`) is single-instance and field-less —
-`single_config_entry: true` in the manifest enforces exactly one entry, and
-its only purpose is giving `async_setup_entry` a standard trigger to
-register the WS command and the frontend resource. The template path and
+`single_config_entry: true` in the manifest enforces exactly one entry. It
+holds the allowlist (in `options`) and makes `async_setup_entry` add the
+Lovelace resource. The WS command and the static route for the JS bundle are
+registered in `async_setup` instead, once per HA run: neither can be
+unregistered, and re-registering the route on an entry reload made aiohttp
+raise "method GET is already registered", failing setup (`tests/
+test_init.py` reloads to guard this). The template path and
 `globals` live entirely in the *dashboard's own YAML*
 (`strategy.template`, `strategy.globals`) — and the backend reads them
 from the dashboard's **saved** config, never from the WS request (see

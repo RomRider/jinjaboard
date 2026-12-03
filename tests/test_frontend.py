@@ -11,20 +11,16 @@ from homeassistant.setup import async_setup_component
 
 from custom_components.jinjaboard.frontend import (
     STATIC_URL_PATH,
-    _async_ensure_lovelace_resource,
-    async_register_frontend,
+    async_ensure_lovelace_resource,
+    async_register_static_path,
 )
 
 
 async def test_registers_static_path(hass: HomeAssistant) -> None:
     assert await async_setup_component(hass, "http", {})
 
-    with patch.object(
-        hass.http, "async_register_static_paths"
-    ) as mock_register, patch(
-        "custom_components.jinjaboard.frontend._async_ensure_lovelace_resource"
-    ):
-        await async_register_frontend(hass)
+    with patch.object(hass.http, "async_register_static_paths") as mock_register:
+        await async_register_static_path(hass)
 
     mock_register.assert_awaited_once()
     (configs,) = mock_register.await_args.args
@@ -47,8 +43,8 @@ async def test_lovelace_resource_registration_is_idempotent(
 ) -> None:
     from homeassistant.components.lovelace.const import LOVELACE_DATA
 
-    await _async_ensure_lovelace_resource(hass)
-    await _async_ensure_lovelace_resource(hass)
+    await async_ensure_lovelace_resource(hass)
+    await async_ensure_lovelace_resource(hass)
 
     resources = hass.data[LOVELACE_DATA].resources
     matching = [item for item in resources.async_items() if item["url"] == STATIC_URL_PATH]
@@ -60,5 +56,5 @@ async def test_missing_lovelace_data_logs_warning_without_raising(
 ) -> None:
     # No lovelace component set up on this bare `hass` — the fallback path
     # must log actionable instructions rather than crashing setup.
-    await _async_ensure_lovelace_resource(hass)
+    await async_ensure_lovelace_resource(hass)
     assert "couldn't auto-register" in caplog.text
