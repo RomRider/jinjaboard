@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 import threading
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -239,6 +241,42 @@ def _reindent_standalone_expressions(source: str) -> str:
     return "".join(out)
 
 
+def _call_on_loop[T](hass: HomeAssistant, func: Callable[[], T]) -> T:
+    """Run `func` on the event loop from any thread, and return its result.
+
+    `render_template` runs in an executor job (`websocket.py`), so the
+    blocking file I/O of `!include`/`!include_dir_*` (see `includes.py`)
+    stays off the loop. But rendering compiled Jinja must happen on the
+    loop: `Template.async_render` says so, and compiled bytecode can call
+    loop-bound HA globals like `now()`/`states()`. Same thread check as
+    `homeassistant/core.py`'s dual-mode functions (e.g.
+    `StateMachine.entity_ids`); tests call `render_template` on the loop
+    thread directly and take the first branch.
+    """
+    if threading.get_ident() == hass.loop_thread_id:
+        return func()
+    return run_callback_threadsafe(hass.loop, func).result()
+
+
+def _compile(hass: HomeAssistant, source: str) -> Template:
+    """Build and compile `source` on the calling thread (normally a worker).
+
+    Compiling is the slow step (~140 ms for a 500-line template, vs ~1 ms to
+    render it) and needs no loop: `Template.ensure_valid` only parses and
+    compiles, and HA's own
+    `cv.template` validator calls it from config validation. HA's compile
+    cache never hits for us anyway, since `tag_guard`'s nonce changes the
+    source on every render. Only the render hops to the loop afterwards;
+    `async_render`/`_ensure_compiled` then just bind the compiled code.
+    """
+    template = Template(source, hass)
+    try:
+        template.ensure_valid()
+    except TemplateError as err:
+        raise JinjaboardTemplateError(str(err), line=_extract_lineno(err)) from err
+    return template
+
+
 def _render_jinja(
     hass: HomeAssistant,
     source: str,
@@ -249,59 +287,9 @@ def _render_jinja(
     client_vars: dict[str, Any] | None,
     line_map: list[int] | None = None,
 ) -> str:
-    """Render `source` through Jinja, safe to call from any thread.
-
-    `render_template` (below) is invoked via `hass.async_add_executor_job`
-    from `websocket.py` so that the blocking file I/O `!include`/
-    `!include_dir_*` resolution does (see `includes.py`) doesn't run on the
-    event loop. But `_render_jinja_on_loop`'s `Template.async_render` call
-    must run on the loop regardless (its own docstring: "This method must
-    be run in the event loop"). So this checks which thread it's on —
-    the same idiom `homeassistant/core.py` itself uses in several places
-    (e.g. `StateMachine.entity_ids`/`async_entity_ids`) — and hops back via
-    `run_callback_threadsafe` only when actually off the loop. Tests call
-    `render_template` directly on the loop thread (no executor job), so
-    they take the direct branch, unchanged.
-    """
-    if threading.get_ident() == hass.loop_thread_id:
-        return _render_jinja_on_loop(
-            hass,
-            source,
-            global_vars,
-            inc_vars,
-            macro_vars,
-            user_vars,
-            client_vars,
-            line_map,
-        )
-    return run_callback_threadsafe(
-        hass.loop,
-        _render_jinja_on_loop,
-        hass,
-        source,
-        global_vars,
-        inc_vars,
-        macro_vars,
-        user_vars,
-        client_vars,
-        line_map,
-    ).result()
-
-
-def _render_jinja_on_loop(
-    hass: HomeAssistant,
-    source: str,
-    global_vars: dict[str, Any] | None,
-    inc_vars: dict[str, Any] | None,
-    macro_vars: dict[str, Any] | None,
-    user_vars: dict[str, Any] | None,
-    client_vars: dict[str, Any] | None,
-    line_map: list[int] | None = None,
-) -> str:
     """Render `source` through Jinja only, returning the raw rendered string.
-
-    This method must be run in the event loop (see `_render_jinja` above) —
-    it calls `Template.async_render`, which requires it.
+    Safe to call from any thread: compiles here, renders on the loop (see
+    `_compile`, `_call_on_loop`).
 
     `strict=True` is required: HA's default undefined-variable behavior
     (`LoggingUndefined`) just logs "Template variable warning" and renders
@@ -362,20 +350,20 @@ def _render_jinja_on_loop(
     """
     prepared = _reindent_standalone_expressions(_blank_out_comment_lines(source))
     marked = mark_source_lines(prepared) if line_map is not None else None
-    template = Template(marked if marked is not None else prepared, hass)
+    template = _compile(hass, marked if marked is not None else prepared)
+    variables = {
+        "jjb": Namespace(
+            globals=Namespace(global_vars or {}),
+            inc=Namespace(inc_vars or {}),
+            macros=Namespace(macro_vars or {}),
+            user=Namespace(user_vars or {}),
+            client=Namespace(client_vars or {}),
+        )
+    }
     try:
-        rendered = template.async_render(
-            {
-                "jjb": Namespace(
-                    globals=Namespace(global_vars or {}),
-                    inc=Namespace(inc_vars or {}),
-                    macros=Namespace(macro_vars or {}),
-                    user=Namespace(user_vars or {}),
-                    client=Namespace(client_vars or {}),
-                )
-            },
-            parse_result=False,
-            strict=True,
+        rendered = _call_on_loop(
+            hass,
+            partial(template.async_render, variables, parse_result=False, strict=True),
         )
     except TemplateError as err:
         raise JinjaboardTemplateError(str(err), line=_extract_lineno(err)) from err
@@ -400,45 +388,23 @@ def _compile_macro_module(
     user_vars: dict[str, Any] | None,
     client_vars: dict[str, Any] | None,
 ) -> Any:
-    """Compile a macro file, safe to call from any thread.
+    """Compile a macro file and return its `jinja2.TemplateModule`, safe to
+    call from any thread: compiles here, runs the module on the loop (see
+    `_compile`, `_call_on_loop`).
 
     Injected into `macros.build_macro_namespace` as the `CompileMacroModule`
     callback (avoids a circular import between this module and `macros.py`,
     the same reason `render_and_parse` is injected into `includes.py`
-    instead of imported there). Same on-loop/off-loop thread dispatch as
-    `_render_jinja` — see its docstring for why.
+    instead of imported there). Called once per declared `macros:` entry
+    rather than per-render — the resulting module's macros are reused,
+    unevaluated, across the whole render tree until the next
+    `jinjaboard/render` call.
 
-    Literal include tags are protected here, before any thread hop (see
-    `tag_guard.py`), so a macro body may emit `!include` like a template.
-    """
-    source = protect_literal_tags(source)
-    if threading.get_ident() == hass.loop_thread_id:
-        return _compile_macro_module_on_loop(
-            hass, source, global_vars, user_vars, client_vars
-        )
-    return run_callback_threadsafe(
-        hass.loop,
-        _compile_macro_module_on_loop,
-        hass,
-        source,
-        global_vars,
-        user_vars,
-        client_vars,
-    ).result()
-
-
-def _compile_macro_module_on_loop(
-    hass: HomeAssistant,
-    source: str,
-    global_vars: dict[str, Any] | None,
-    user_vars: dict[str, Any] | None,
-    client_vars: dict[str, Any] | None,
-) -> Any:
-    """Compile a macro file and return its `jinja2.TemplateModule`.
-
-    Called once per declared `macros:` entry (see `macros.py`) rather than
-    per-render — the resulting module's macros are reused, unevaluated,
-    across the whole render tree until the next `jinjaboard/render` call.
+    Literal include tags are protected here (see `tag_guard.py`), so a macro
+    body may emit `!include` like a template. Also goes through
+    `_reindent_standalone_expressions`, same as `_render_jinja` — a macro
+    body can itself call another declared macro on a standalone line, and
+    that inner call site needs the same treatment.
 
     Reaches into `Template._ensure_compiled` (underscore-private, same class
     of risk as `frontend.py`'s `hass.data[LOVELACE_DATA]` reach-in) because
@@ -456,10 +422,6 @@ def _compile_macro_module_on_loop(
     `jjb.inc` isn't: a macro module is compiled once, upfront, before any
     `!include` tree walk starts contributing `inc` vars, so there is no
     meaningful `inc` value to give it — see `macros.py`'s module docstring.
-
-    Must run on the event loop for the same reason `_render_jinja_on_loop`
-    must: `_ensure_compiled`/`make_module` execute compiled Jinja bytecode,
-    which can call loop-bound HA globals like `now()`/`states()`.
 
     Two separate except clauses below, not one: `_ensure_compiled` (via
     `Template.ensure_valid`) catches raw `jinja2.TemplateError` itself and
@@ -487,29 +449,27 @@ def _compile_macro_module_on_loop(
     which has no 1:1 relationship to the original source. Without this,
     the reported line number is silently wrong rather than merely absent —
     worse than not showing one at all.
-
-    Also goes through `_reindent_standalone_expressions`, same as
-    `_render_jinja_on_loop` — a macro body can itself call another declared
-    macro on a standalone line (e.g. a `card_row` macro looping over items
-    and calling a per-item macro), and that inner call site needs the same
-    treatment so the whole macro's output is internally consistent no
-    matter what column it's eventually spliced in at by an outer call.
     """
-    template = Template(
-        _reindent_standalone_expressions(_blank_out_comment_lines(source)), hass
+    template = _compile(
+        hass,
+        _reindent_standalone_expressions(
+            _blank_out_comment_lines(protect_literal_tags(source))
+        ),
     )
-    try:
-        compiled = template._ensure_compiled(strict=True)  # noqa: SLF001
-        return compiled.make_module(
-            {
-                "jjb": Namespace(
-                    globals=Namespace(global_vars or {}),
-                    inc=Namespace({}),
-                    user=Namespace(user_vars or {}),
-                    client=Namespace(client_vars or {}),
-                )
-            }
+    variables = {
+        "jjb": Namespace(
+            globals=Namespace(global_vars or {}),
+            inc=Namespace({}),
+            user=Namespace(user_vars or {}),
+            client=Namespace(client_vars or {}),
         )
+    }
+
+    def _make_module() -> Any:
+        return template._ensure_compiled(strict=True).make_module(variables)  # noqa: SLF001
+
+    try:
+        return _call_on_loop(hass, _make_module)
     except TemplateError as err:
         raise JinjaboardTemplateError(str(err), line=_extract_lineno(err)) from err
     except jinja2.exceptions.TemplateError:
@@ -519,6 +479,7 @@ def _compile_macro_module_on_loop(
             raise JinjaboardTemplateError(
                 str(rewritten), line=_lineno_from_jinja_error(rewritten)
             ) from rewritten
+        raise
 
 
 def _render_and_parse(
@@ -630,7 +591,7 @@ def _render_global_values(
 
     Each leaf is rendered via `_render_jinja` with `global_vars`/`inc_vars`/
     `macro_vars` all `None`, so `jjb.globals`/`jjb.inc`/`jjb.macros` come out
-    as empty `Namespace({})` in `_render_jinja_on_loop` — deliberately: a
+    as empty `Namespace({})` in `_render_jinja` — deliberately: a
     global's value referencing `jjb.globals` would be a self-reference into
     the very dict being built here (genuinely circular, unlike `jjb.inc`/
     `jjb.macros`, which simply don't exist yet at this point in the render

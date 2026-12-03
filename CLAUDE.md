@@ -212,20 +212,28 @@ Three more deliberate departures from the obvious approach, all load-bearing:
   those must not run on the loop. This means the *whole* render tree
   (including nested `!include`d files' own Jinja renders) executes on a
   worker thread by the time `websocket.py` is involved — except the actual
-  `Template.async_render` call, which still can't. `_render_jinja` in
-  `template_engine.py` resolves this by checking
-  `threading.get_ident() == hass.loop_thread_id` — the same idiom
+  render (`Template.async_render`, or `make_module` for a macro file), which
+  still can't. `_call_on_loop` in `template_engine.py` resolves this by
+  checking `threading.get_ident() == hass.loop_thread_id` — the same idiom
   `homeassistant/core.py` itself uses for dual-mode functions like
   `StateMachine.entity_ids`/`async_entity_ids` — and, only when actually off
   the loop, hops back via
   `homeassistant.util.async_.run_callback_threadsafe(hass.loop, ...)
-  .result()` for just that one call. Tests call `render_template` directly
-  on the loop thread (no executor job), so they exercise the direct branch,
-  unchanged — this dual-mode dispatch is invisible to them.
+  .result()` for just that one call. **Compiling stays on the worker**
+  (`_compile`: `Template.ensure_valid()`, which only parses/compiles and is
+  what HA's own `cv.template` validator calls): it's the slow step
+  (measured ~140 ms of loop time per render for a 500-line template, vs
+  ~1 ms for the render itself) and used to run on the loop on every render
+  — HA's compile cache never hits for us, since `tag_guard`'s per-render
+  nonce changes the source each time. `tests/test_template_engine.py::
+  test_compiles_off_loop_and_renders_on_loop` guards the split. Tests call
+  `render_template` directly on the loop thread (no executor job), so they
+  exercise the direct branch, unchanged — this dual-mode dispatch is
+  invisible to them.
 
 - Whole-line YAML comments are blanked out of `source` (see
   `_blank_out_comment_lines`) before it ever reaches `Template(...)`, at the
-  single choke point `_render_jinja_on_loop` — root template and every
+  single choke point `_render_jinja` — root template and every
   `!include`d file alike. Without this, `#` (meaningless to Jinja) let a
   commented-out line's `{{ }}`/`{% %}` still raise, e.g. `# {{
   some_undefined }}` or `# - !include broken.yaml.j2`, surprising for code
