@@ -427,7 +427,11 @@ form, and a plain `!include` reaching it is rejected as `template_error`.
 `restore_tags` undoes the rewrite for scalars, `debug:` raw text, and YAML
 error previews. Defense in depth: include targets may never be
 `secrets.yaml` or under a dot-path (`path_guard.is_sensitive_path`), since
-an include's *path* may still legitimately come from an expression.
+an include's *path* may still legitimately come from an expression. Checked
+per file in `includes._render_included_file` (the choke point all five tags
+go through, so folder includes can't skip it — they once could), and
+applied even inside an authorized folder, including a whole-config-dir
+entry.
 
 **Alias expansion (`_check_expanded_size`) — security-critical:** expression
 output can also carry YAML anchors/aliases, which parse to *shared* objects
@@ -581,28 +585,25 @@ shown for the union of both kinds.
 
 `path_guard.py` (above) is a traversal *guard* — it confines paths to
 `config_dir`, but doesn't say which of those paths an admin actually
-trusts as a dashboard entry point. `template_allowlist.py` adds that layer:
-an admin-managed list, stored in the (single) config entry's `options`
-under `CONF_ALLOWED_TEMPLATES` and edited via `config_flow.py`'s
+trusts. `template_allowlist.py` adds that layer: an admin-managed list,
+stored in the (single) config entry's `options` under
+`CONF_ALLOWED_TEMPLATES` and edited via `config_flow.py`'s
 `JinjaboardOptionsFlowHandler` (Settings → Devices & Services → JinjaBoard
-→ Configure → Add/Remove/View), of files and directory-prefixes permitted
-as a **dashboard-author-controlled entry point**: the top-level `template:`
-param of `jinjaboard/render`, a `globals:` file path (`globals_file.py`),
-or each `macros:` entry (`macros.py`). These three share the same trust
-boundary — declared directly in the strategy config by whoever can edit
-the dashboard, not reached transitively from inside an already-authorized
-file. The check itself (`is_path_authorized`, resolved-`Path`-based, not
+→ Configure → Add/Remove/View), of files and directory-prefixes JinjaBoard
+may read — **every** file: the top-level `template:`, a `globals:` file
+path (`globals_file.py`), each `macros:` entry (`macros.py`), and every
+file an `!include`/`!include_dir_*` reaches (`includes.py`). The check itself (`is_path_authorized`, resolved-`Path`-based, not
 string-based, so `.`/`..` and directory-prefix matching via
 `Path.is_relative_to` — not a string `startswith`, so a `dashboards` entry
 must not match `dashboards-backup/...` — are handled consistently with the
-rest of the path-resolution code) is a single function shared by all three
-call sites. For `template:` it's called directly in
+rest of the path-resolution code) is a single function shared by every
+call site. For `template:` it's called directly in
 `websocket.py::handle_render` right after `resolve_config_path`, before the
 file is read — a boolean check with an early `connection.send_error`. For
-`globals:`/`macros:` it's called deeper in the render pipeline, off the
-event loop (`globals_file.resolve_global_vars` /
-`macros.build_macro_namespace`, both invoked from
-`template_engine.render_template`), so a failed check there raises
+`globals:`/`macros:`/includes it's called deeper in the render pipeline,
+off the event loop (`globals_file.resolve_global_vars` /
+`macros.build_macro_namespace` / `includes._render_included_file`), so a
+failed check there raises
 `JinjaboardNotAuthorizedError` instead, caught by `websocket.py` and mapped
 to the same `template_not_authorized` WS error code — `str(err)` names
 which kind of path failed.
@@ -613,18 +614,25 @@ breaking-by-design choice (confirmed with the requester), not an oversight;
 the admin must populate the list before any dashboard using this
 integration will render.
 
-**Deliberately scoped to only the three top-level entry points** (`template:`,
-`globals:`, `macros:`): once one of those passes the allowlist, everything
-it reaches via `!include`/`!include_dir_*` is unrestricted, same as before
-this module existed. Those already have their own traversal guard
-(`resolve_config_path`, resolved relative to the *including* file) and
-re-checking every included file against the allowlist would make an
-authorized template unable to pull in its own helper files — the allowlist
-answers "is this file allowed to be a dashboard entry point", not "is every
-file it might reference safe". `macros:`'s directory form is checked once,
-at the declared directory itself — files `find_template_files` discovers
-underneath it are not re-checked individually, same "top-level entry point
-only" reasoning.
+**Includes are checked too** (earlier versions only checked
+`template:`/`globals:`/`macros:` and left everything `!include`d
+unrestricted). One rule — "every file read is on the list" — instead of a
+top-level-only exception, and it confines an include whose path comes from
+an expression (`!include {{ ... }}`) to what the admin chose. A folder entry
+covers everything under it, so a template's helper files living next to it
+need no extra entries. `macros:`'s directory form needs no per-file check
+for the same reason: every file `find_template_files` finds is under the
+already-authorized folder.
+
+**Whole-config-dir entry → Repairs warning, not a block.** A folder entry
+resolving to `config_dir` itself (`""`, `"."`, ...) works but lets any
+template read any YAML in the config, so
+`template_allowlist.async_update_allowlist_issue` keeps a non-fixable
+`WARNING` issue (`whole_config_dir_authorized`, text in
+`translations/en.json`'s `issues`) in the issue registry while one exists.
+Re-evaluated in `async_setup_entry` and by an options update listener;
+deleted on unload. `secrets.yaml`/dot-paths stay blocked regardless (see
+"Tag provenance" above).
 
 **Add-time validation is path-confinement only** (reuses
 `resolve_config_path`, same as the render-time check) — deliberately *not*
@@ -637,8 +645,9 @@ Because enforcement is secure-by-default, `tests/conftest.py`'s shared
 `{"path": "", "is_dir": True}` entry — `resolve_config_path(hass, "")`
 resolves to `config_dir` itself) so the large majority of tests that exist
 to test rendering/includes/macros/globals, not the allowlist itself, don't
-each need their own allowlist wiring — this now also covers `globals:`
-file paths and `macros:` entries used by those tests, not just `template:`.
+each need their own allowlist wiring — this also covers `globals:`,
+`macros:` and `!include`d files (`tests/test_includes.py` applies it to
+every test via `pytestmark`). It does raise the Repairs warning, harmlessly.
 Tests that exercise the allowlist directly (`tests/test_template_
 allowlist.py`, the allowlist-specific cases in `tests/test_websocket.py`
 and `tests/test_macros.py`, `tests/test_globals_file.py`, and `tests/

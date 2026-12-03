@@ -38,6 +38,7 @@ from homeassistant.core import HomeAssistant
 from .errors import (
     JinjaboardIncludeError,
     JinjaboardIncludeNotFoundError,
+    JinjaboardNotAuthorizedError,
     JinjaboardTemplateError,
     JinjaboardYamlError,
 )
@@ -55,6 +56,7 @@ from .tag_guard import (
     restore_tags,
     split_private_tag,
 )
+from .template_allowlist import is_path_authorized
 
 # Coarse backstop against runaway/cyclic includes. Not a resource-limit story
 # (there's no render-timeout guard yet either — see template_engine.py) —
@@ -298,6 +300,23 @@ def _render_included_file(
     reads as a legible chain rather than an anonymous line number."""
     node_line = loader.source_line(node)
     _check_cycle_and_depth(target, loader.include_stack, relative_path, node_line)
+    # Checked here, per file, so folder includes can't skip it. Sensitive
+    # paths are refused even inside an authorized folder: an include's path
+    # may come from an expression, and no dashboard needs HA's credential
+    # stores (see tag_guard.py).
+    display_path = config_relative_display_path(loader.hass, target)
+    if is_sensitive_path(loader.hass, target):
+        raise JinjaboardPathError(
+            f"Line {node_line}: included file '{display_path}' can't be read: "
+            "includes never reach secrets.yaml or hidden files/folders "
+            "(e.g. .storage), even inside an authorized folder"
+        )
+    if not is_path_authorized(loader.hass, target):
+        raise JinjaboardNotAuthorizedError(
+            f"Line {node_line}: included file '{display_path}' is not on "
+            "JinjaBoard's authorized files list. Add it (or its folder) in "
+            "Settings → Devices & Services → JinjaBoard → Configure."
+        )
 
     try:
         source = target.read_text()
@@ -323,7 +342,13 @@ def _render_included_file(
             [*loader.include_stack, target],
             loader.debug_trace,
         )
-    except (JinjaboardTemplateError, JinjaboardYamlError, JinjaboardIncludeError) as err:
+    except (
+        JinjaboardTemplateError,
+        JinjaboardYamlError,
+        JinjaboardIncludeError,
+        JinjaboardNotAuthorizedError,
+        JinjaboardPathError,
+    ) as err:
         err.args = (
             f"in included file {relative_path!r} (included at line {node_line}): {err}",
         ) + err.args[1:]
@@ -351,32 +376,17 @@ def _render_included_file(
         # config-dir-relative path, so `origin_by_id`'s values must match
         # it exactly for `websocket.py`'s `origins` map to ever correlate
         # with a `raw_texts` entry.
-        loader.debug_trace.setdefault("origin_by_id", {})[id(value)] = (
-            config_relative_display_path(loader.hass, target)
-        )
+        loader.debug_trace.setdefault("origin_by_id", {})[id(value)] = display_path
 
     return value
-
-
-def _resolve_target(loader: _JinjaboardYamlLoader, relative_path: str) -> Path:
-    target = resolve_config_path(loader.hass, relative_path, base_dir=loader.current_dir)
-    if is_sensitive_path(loader.hass, target):
-        # Defense in depth for tag_guard.py: an include's *path* can still
-        # come from an expression (`!include {{ jjb.globals.page }}`), so
-        # keep HA's credential stores out of reach even then. No dashboard
-        # has a reason to include these.
-        raise JinjaboardPathError(
-            f"Path {relative_path!r} points at secrets.yaml or a hidden file/"
-            "directory (e.g. .storage), which includes can never reach"
-        )
-    return target
 
 
 def _resolve_dir(
     loader: _JinjaboardYamlLoader, node: yaml.Node
 ) -> tuple[Path, dict[str, Any] | None]:
     relative_path, extra_vars = _parse_include_args(loader, node)
-    return _resolve_target(loader, relative_path), extra_vars
+    target = resolve_config_path(loader.hass, relative_path, base_dir=loader.current_dir)
+    return target, extra_vars
 
 
 def _include_dir_files(
@@ -396,7 +406,7 @@ def _include_dir_files(
 
 def _construct_include(loader: _JinjaboardYamlLoader, node: yaml.Node) -> Any:
     relative_path, extra_vars = _parse_include_args(loader, node)
-    target = _resolve_target(loader, relative_path)
+    target = resolve_config_path(loader.hass, relative_path, base_dir=loader.current_dir)
     return _render_included_file(loader, node, target, relative_path, extra_vars)
 
 

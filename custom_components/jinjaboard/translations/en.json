@@ -15,7 +15,7 @@
         "step": {
             "init": {
                 "title": "Manage authorized template files",
-                "description": "{count} file(s)/folder(s) currently authorized. A dashboard, view, or section `template` must be on this list to render — anything else is rejected.",
+                "description": "{count} file(s)/folder(s) currently authorized. Every file JinjaBoard reads must be on this list: a dashboard, view, or section `template`, a `globals:` file, `macros:` files, and every file pulled in with `!include`. Anything else is rejected.",
                 "menu_options": {
                     "add_entry": "Add a file or folder",
                     "remove_entry": "Remove a file or folder",
@@ -24,7 +24,7 @@
             },
             "add_entry": {
                 "title": "Authorize a file or folder",
-                "description": "Path is relative to the Home Assistant config directory, same as a dashboard's `strategy.template`. Enable \"Folder\" to authorize every file recursively under that directory instead of a single file.",
+                "description": "Path is relative to the Home Assistant config directory, same as a dashboard's `strategy.template`. Enable \"Folder\" to authorize every file recursively under that directory instead of a single file. Prefer a dedicated folder (e.g. `jinjaboard`) over the whole config directory.",
                 "data": {
                     "path": "Path",
                     "is_dir": "Folder"
@@ -46,6 +46,12 @@
         },
         "abort": {
             "no_entries": "No files or folders are currently authorized."
+        }
+    },
+    "issues": {
+        "whole_config_dir_authorized": {
+            "title": "JinjaBoard can read your whole config folder",
+            "description": "JinjaBoard's authorized files list contains the whole Home Assistant config folder. Any dashboard template can then `!include` any YAML file in your configuration and show its content to everyone who can open that dashboard. `secrets.yaml` and hidden folders like `.storage` stay blocked.\n\nTo fix this, put your templates in a dedicated folder (for example `jinjaboard`), authorize that folder instead, and remove the config folder entry: Settings → Devices & Services → JinjaBoard → Configure."
         }
     }
 }

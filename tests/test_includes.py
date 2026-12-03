@@ -15,6 +15,10 @@ from custom_components.jinjaboard.includes import MAX_INCLUDE_DEPTH
 from custom_components.jinjaboard.path_guard import JinjaboardPathError
 from custom_components.jinjaboard.template_engine import render_template
 
+# Included files must be authorized too; the fixture authorizes the whole
+# config dir. Allowlist behavior itself is tested in test_websocket.py.
+pytestmark = pytest.mark.usefixtures("config_entry")
+
 
 def _render(hass: HomeAssistant, path):
     return render_template(hass, path, path.read_text())

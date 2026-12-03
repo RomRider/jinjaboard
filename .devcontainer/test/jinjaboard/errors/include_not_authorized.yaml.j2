@@ -1,0 +1,6 @@
+# Authorized itself, but includes /config/configuration.yaml, a real file
+# outside every folder the devcontainer authorizes (test/, frontend/).
+# Every included file must be authorized too; the check runs before the
+# file is read, so its content never matters here.
+cards:
+  - !include ../../../configuration.yaml
