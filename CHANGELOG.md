@@ -2,6 +2,57 @@
 
 <!-- version list -->
 
+## v0.8.0 (2026-12-03)
+
+### Bug Fixes
+
+- Reloading the integration no longer fails setup
+  ([#14](https://github.com/RomRider/jinjaboard/pull/14),
+  [`7cd676f`](https://github.com/RomRider/jinjaboard/commit/7cd676f42478a6e8a567ded43116bee40fde41e7))
+
+- **security**: Reject results that YAML aliases blow up
+  ([#12](https://github.com/RomRider/jinjaboard/pull/12),
+  [`31094eb`](https://github.com/RomRider/jinjaboard/commit/31094eb09f4fb3abc84ef329d3f281661d38ee4b))
+
+### Chores
+
+- Drop the never-sent render_timeout error code
+  ([#17](https://github.com/RomRider/jinjaboard/pull/17),
+  [`41709b0`](https://github.com/RomRider/jinjaboard/commit/41709b021deeb2ddc2b15cde30f12775f32b4509))
+
+### Documentation
+
+- Fix strategy example for the UI raw configuration editor
+  ([`e73446a`](https://github.com/RomRider/jinjaboard/commit/e73446ad7f57dd656fa395cf5866d3c10f7fedf2))
+
+### Features
+
+- **security**: Require every included file to be authorized
+  ([#13](https://github.com/RomRider/jinjaboard/pull/13),
+  [`027e550`](https://github.com/RomRider/jinjaboard/commit/027e550035332b6f9a90e319c46db87f197c4621))
+
+### Performance Improvements
+
+- Compile templates off the event loop ([#15](https://github.com/RomRider/jinjaboard/pull/15),
+  [`a8238bf`](https://github.com/RomRider/jinjaboard/commit/a8238bf130ec9a143cc82a2a8be47590fcd4e52d))
+
+### Refactoring
+
+- Pass render-wide values as one RenderContext
+  ([#16](https://github.com/RomRider/jinjaboard/pull/16),
+  [`2f286fe`](https://github.com/RomRider/jinjaboard/commit/2f286feff9ea4f390a0fdeecc55fd52c5ceea64c))
+
+### Testing
+
+- **devcontainer**: Add include allowlist and secrets views to errors dashboard
+  ([#13](https://github.com/RomRider/jinjaboard/pull/13),
+  [`027e550`](https://github.com/RomRider/jinjaboard/commit/027e550035332b6f9a90e319c46db87f197c4621))
+
+- **devcontainer**: Include a file outside every authorized folder
+  ([#13](https://github.com/RomRider/jinjaboard/pull/13),
+  [`027e550`](https://github.com/RomRider/jinjaboard/commit/027e550035332b6f9a90e319c46db87f197c4621))
+
+
 ## v0.7.2 (2026-11-29)
 
 ### Bug Fixes
