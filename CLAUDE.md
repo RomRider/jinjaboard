@@ -429,6 +429,13 @@ error previews. Defense in depth: include targets may never be
 `secrets.yaml` or under a dot-path (`path_guard.is_sensitive_path`), since
 an include's *path* may still legitimately come from an expression.
 
+**Alias expansion (`_check_expanded_size`) — security-critical:** expression
+output can also carry YAML anchors/aliases, which parse to *shared* objects
+and only blow up when JSON-encoded ("billion laughs": ~300 chars of
+`jjb.client.user_agent` → millions of items). `render_template` counts the
+fully expanded result (memoized by `id()`, linear) and raises
+`template_error` above `MAX_RESULT_NODES` or on a recursive alias.
+
 **Variables**: an included file automatically inherits whatever `jjb.inc`
 vars the file that included it had (like Jinja's own `{% include %}` "with
 context"), with an optional mapping form —

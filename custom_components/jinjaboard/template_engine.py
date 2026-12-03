@@ -743,7 +743,7 @@ def _render_template_in_scope(
     macro_vars = build_macro_namespace(
         hass, macro_paths, global_vars, user_vars, client_vars, _compile_macro_module
     )
-    return _render_and_parse(
+    result = _render_and_parse(
         hass,
         path,
         source,
@@ -755,3 +755,44 @@ def _render_template_in_scope(
         include_stack=[normalize_path(path)],
         debug_trace=debug_trace,
     )
+    _check_expanded_size(result)
+    return result
+
+
+# Far above any real dashboard (1000 cards x 20 nodes = 20k), far below what
+# hurts HA to JSON-encode.
+MAX_RESULT_NODES = 100_000
+
+
+def _check_expanded_size(result: Any) -> None:
+    """Reject a result that YAML aliases blow up ("billion laughs").
+
+    Aliases parse to *shared* objects, so a few hundred characters of
+    `&a [x,x,...]` / `&b [*a,*a,...]` stay tiny in memory but expand
+    exponentially once JSON-encoded for the response. Any value spliced in by
+    an expression (`jjb.client`, entity states) can carry them. Sizes are
+    memoized by `id()` so counting stays linear in the *unique* nodes; an
+    alias to an enclosing node (`&a [*a]`) is a cycle JSON can't encode at all.
+    """
+    sizes: dict[int, int] = {}
+
+    def size(node: Any) -> int:
+        if not isinstance(node, (dict, list)):
+            return 1
+        key = id(node)
+        if key in sizes:
+            if sizes[key] < 0:
+                raise JinjaboardTemplateError(
+                    "Rendered result contains itself (a recursive YAML alias)"
+                )
+            return sizes[key]
+        sizes[key] = -1  # in progress
+        children = node.values() if isinstance(node, dict) else node
+        sizes[key] = total = 1 + sum(size(child) for child in children)
+        return total
+
+    if (total := size(result)) > MAX_RESULT_NODES:
+        raise JinjaboardTemplateError(
+            f"Rendered result expands to {total} items (limit "
+            f"{MAX_RESULT_NODES}), most likely through YAML aliases (*name)"
+        )
