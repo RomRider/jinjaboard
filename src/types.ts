@@ -37,7 +37,6 @@ export type JinjaboardErrorCode =
   | "template_error"
   | "yaml_parse_error"
   | "globals_error"
-  | "render_timeout"
   | "strategy_not_found"
   | "invalid_strategy";
 

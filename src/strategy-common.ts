@@ -58,11 +58,6 @@ const ERROR_PRESENTATIONS: Record<JinjaboardErrorCode, ErrorPresentation> = {
     icon: "🛠️",
     title: "Invalid Strategy Config",
   },
-  render_timeout: {
-    icon: "⏱️",
-    title: "Render Timed Out",
-    hint: "The template took too long to render — check for expensive loops over `states()`/`areas()`/`devices()`.",
-  },
 };
 
 const DEFAULT_PRESENTATION: ErrorPresentation = { icon: "⚠️", title: "JinjaBoard Render Error" };
