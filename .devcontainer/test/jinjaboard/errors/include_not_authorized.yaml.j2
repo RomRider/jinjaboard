@@ -1,5 +1,6 @@
-# Authorized itself (under errors/), but includes a real, valid card file
-# from includes/, which the errors/ allowlist entry doesn't cover. Every
-# included file must be authorized too.
+# Authorized itself, but includes /config/configuration.yaml, a real file
+# outside every folder the devcontainer authorizes (test/, frontend/).
+# Every included file must be authorized too; the check runs before the
+# file is read, so its content never matters here.
 cards:
-  - !include ../includes/header.yaml.j2
+  - !include ../../../configuration.yaml

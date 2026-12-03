@@ -105,10 +105,11 @@ views:
     icon: mdi:link-lock
     strategy:
       type: custom:jinjaboard
-      # The template itself is authorized, but it `!include`s an existing,
-      # valid card file outside the authorized errors/ prefix — every
-      # included file must be on the allowlist too, not just the top-level
-      # template: (template_not_authorized, naming the included file).
+      # The template itself is authorized, but it `!include`s
+      # /config/configuration.yaml, which is outside every authorized folder
+      # — every included file must be on the allowlist too, not just the
+      # top-level template: (template_not_authorized, naming the file).
+      # Only renders if the whole config folder is authorized.
       template: test/jinjaboard/errors/include_not_authorized.yaml.j2
 
   - title: Include Reaches secrets.yaml
