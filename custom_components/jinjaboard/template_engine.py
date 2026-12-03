@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -15,13 +16,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import TemplateError
 from homeassistant.helpers.template import Template
 from homeassistant.util.async_ import run_callback_threadsafe
-from jinja2.utils import Namespace
 
 from .errors import JinjaboardGlobalsError, JinjaboardTemplateError, JinjaboardYamlError
 from .globals_file import resolve_global_vars
 from .includes import parse_with_includes
 from .macros import build_macro_namespace
 from .path_guard import config_relative_display_path, normalize_path
+from .render_context import RenderContext
 from .source_lines import mark_source_lines, source_line_for, strip_line_markers
 from .tag_guard import protect_literal_tags, render_scope, restore_tags
 
@@ -278,13 +279,9 @@ def _compile(hass: HomeAssistant, source: str) -> Template:
 
 
 def _render_jinja(
-    hass: HomeAssistant,
+    ctx: RenderContext,
     source: str,
-    global_vars: dict[str, Any] | None,
-    inc_vars: dict[str, Any] | None,
-    macro_vars: dict[str, Any] | None,
-    user_vars: dict[str, Any] | None,
-    client_vars: dict[str, Any] | None,
+    inc_vars: dict[str, Any] | None = None,
     line_map: list[int] | None = None,
 ) -> str:
     """Render `source` through Jinja only, returning the raw rendered string.
@@ -300,7 +297,7 @@ def _render_jinja(
     as a syntax error, so it reaches the dashboard's error card instead of
     only the HA log.
 
-    Dashboard-declared `globals` (`global_vars`) and `!include ... vars:`
+    Dashboard-declared `globals` (`ctx.global_vars`) and `!include ... vars:`
     (`inc_vars`) are exposed as `jjb.globals.<name>` / `jjb.inc.<name>`, not
     as bare top-level names — HA's template environment already defines a
     large set of its own globals (`states`, `now`, `area_id`, ...), and a
@@ -310,24 +307,20 @@ def _render_jinja(
     `!include`'s `vars:` used to be merged straight into the same dict as
     the dashboard's own `globals`, which meant a per-include override
     could silently shadow a dashboard-level variable of the same name.
-    `jinja2.utils.Namespace` (the same object `{% set ns = namespace() %}`
-    produces) is used for `jjb`, `jjb.globals`, and `jjb.inc` rather than a
-    plain dict so that a variable named e.g. `items` or `get` can't be
-    shadowed by dict's own built-in methods of the same name — attribute
-    access on a Namespace always resolves to the stored value, and correctly
-    raises under `strict=True` for a genuinely undefined/misspelled one.
+    `RenderContext.jjb` builds the namespace (see its docstring for why
+    `Namespace`, not `dict`).
 
-    `macro_vars` (dashboard-declared `macros:`, see `macros.py`) is exposed
+    `ctx.macro_vars` (dashboard-declared `macros:`, see `macros.py`) is exposed
     the same way, as `jjb.macros.<macro_name>(...)` — flattened across every
     declared file by `macros.build_macro_namespace`, so which file a macro
     was defined in doesn't matter to how it's called. Wrapping the flat
     `{name: Macro}` dict in a `Namespace` is enough to get `jjb.macros.<name>`
     working the same as `jjb.globals`/`jjb.inc`.
 
-    `user_vars` (`jjb.user`: `name`/`id`/`is_admin`/`is_owner`) is derived
+    `ctx.user_vars` (`jjb.user`: `name`/`id`/`is_admin`/`is_owner`) is derived
     by `websocket.py` from the WebSocket connection's authenticated
     `connection.user` — trustworthy, and never influenced by the request
-    payload. `client_vars` (`jjb.client`: `user_agent`/`viewport`/
+    payload. `ctx.client_vars` (`jjb.client`: `user_agent`/`viewport`/
     `browser_mod_id`/`language`/`is_dark_theme`) is the opposite: entirely
     frontend-supplied and unverifiable, useful for cosmetic/conditional
     layout but not for anything security-sensitive. Both are constant for
@@ -350,19 +343,11 @@ def _render_jinja(
     """
     prepared = _reindent_standalone_expressions(_blank_out_comment_lines(source))
     marked = mark_source_lines(prepared) if line_map is not None else None
-    template = _compile(hass, marked if marked is not None else prepared)
-    variables = {
-        "jjb": Namespace(
-            globals=Namespace(global_vars or {}),
-            inc=Namespace(inc_vars or {}),
-            macros=Namespace(macro_vars or {}),
-            user=Namespace(user_vars or {}),
-            client=Namespace(client_vars or {}),
-        )
-    }
+    template = _compile(ctx.hass, marked if marked is not None else prepared)
+    variables = {"jjb": ctx.jjb(inc_vars)}
     try:
         rendered = _call_on_loop(
-            hass,
+            ctx.hass,
             partial(template.async_render, variables, parse_result=False, strict=True),
         )
     except TemplateError as err:
@@ -381,13 +366,7 @@ def _render_jinja(
     return stripped
 
 
-def _compile_macro_module(
-    hass: HomeAssistant,
-    source: str,
-    global_vars: dict[str, Any] | None,
-    user_vars: dict[str, Any] | None,
-    client_vars: dict[str, Any] | None,
-) -> Any:
+def _compile_macro_module(ctx: RenderContext, source: str) -> Any:
     """Compile a macro file and return its `jinja2.TemplateModule`, safe to
     call from any thread: compiles here, runs the module on the loop (see
     `_compile`, `_call_on_loop`).
@@ -418,10 +397,11 @@ def _compile_macro_module(
     `TemplateEnvironment` `Template.async_render` itself uses).
 
     `jjb.globals`, `jjb.user`, and `jjb.client` are all available inside a
-    macro body — none of them vary by position in the include tree. Only
-    `jjb.inc` isn't: a macro module is compiled once, upfront, before any
+    macro body — none of them vary by position in the include tree. `jjb.inc`
+    is always empty: a macro module is compiled once, upfront, before any
     `!include` tree walk starts contributing `inc` vars, so there is no
     meaningful `inc` value to give it — see `macros.py`'s module docstring.
+    `jjb.macros` is empty too (`ctx.macro_vars` isn't built yet).
 
     Two separate except clauses below, not one: `_ensure_compiled` (via
     `Template.ensure_valid`) catches raw `jinja2.TemplateError` itself and
@@ -451,25 +431,18 @@ def _compile_macro_module(
     worse than not showing one at all.
     """
     template = _compile(
-        hass,
+        ctx.hass,
         _reindent_standalone_expressions(
             _blank_out_comment_lines(protect_literal_tags(source))
         ),
     )
-    variables = {
-        "jjb": Namespace(
-            globals=Namespace(global_vars or {}),
-            inc=Namespace({}),
-            user=Namespace(user_vars or {}),
-            client=Namespace(client_vars or {}),
-        )
-    }
+    variables = {"jjb": ctx.jjb()}
 
     def _make_module() -> Any:
         return template._ensure_compiled(strict=True).make_module(variables)  # noqa: SLF001
 
     try:
-        return _call_on_loop(hass, _make_module)
+        return _call_on_loop(ctx.hass, _make_module)
     except TemplateError as err:
         raise JinjaboardTemplateError(str(err), line=_extract_lineno(err)) from err
     except jinja2.exceptions.TemplateError:
@@ -483,16 +456,11 @@ def _compile_macro_module(
 
 
 def _render_and_parse(
-    hass: HomeAssistant,
+    ctx: RenderContext,
     path: Path,
     source: str,
-    global_vars: dict[str, Any] | None,
     inc_vars: dict[str, Any] | None,
-    macro_vars: dict[str, Any] | None,
-    user_vars: dict[str, Any] | None,
-    client_vars: dict[str, Any] | None,
     include_stack: list[Path],
-    debug_trace: dict[str, Any] | None = None,
 ) -> Any:
     """Render `source` (already read from `path`) and parse it as YAML.
 
@@ -501,15 +469,12 @@ def _render_and_parse(
     included path (passed in as `render_and_parse`, not imported directly,
     to avoid a circular import between this module and `includes.py`).
 
-    `global_vars` is the dashboard's own `globals:`, constant for the
-    whole render tree. `inc_vars` accumulates `!include ... vars:` as the
-    tree is walked — see `includes.py`'s `_render_included_file` for how
-    it's layered. `macro_vars` (the dashboard's own `macros:`, see
-    `macros.py`), `user_vars` (`jjb.user`), and `client_vars` (`jjb.client`)
-    are likewise constant for the whole tree, built once by `render_template`
-    before any include is walked.
+    `ctx` is constant for the whole render tree, built once by
+    `render_template` before any include is walked. `inc_vars` accumulates
+    `!include ... vars:` as the tree is walked — see `includes.py`'s
+    `_render_included_file` for how it's layered.
 
-    `debug_trace`, when not `None`, is mutated in place to collect data for
+    `ctx.debug_trace`, when not `None`, is mutated in place to collect data for
     the `debug:` WS response envelope (see `websocket.py::handle_render`):
     `"root_path"` (the root file's own display path, set exactly once),
     `"raw_texts"` (every touched file's post-Jinja/pre-YAML text, root
@@ -525,7 +490,8 @@ def _render_and_parse(
     before any nested include is parsed, since that only happens inside
     `parse_with_includes`, called after.
     """
-    display_path = config_relative_display_path(hass, path)
+    display_path = config_relative_display_path(ctx.hass, path)
+    debug_trace = ctx.debug_trace
     if debug_trace is not None and "root_path" not in debug_trace:
         debug_trace["root_path"] = display_path
 
@@ -533,16 +499,7 @@ def _render_and_parse(
     # Only include tags written literally in this file are honored — never
     # ones an expression emitted (see tag_guard.py). Done here, not in
     # `_render_jinja`, which also renders untrusted `globals:` values.
-    raw = _render_jinja(
-        hass,
-        protect_literal_tags(source),
-        global_vars,
-        inc_vars,
-        macro_vars,
-        user_vars,
-        client_vars,
-        line_map,
-    )
+    raw = _render_jinja(ctx, protect_literal_tags(source), inc_vars, line_map)
     if debug_trace is not None:
         debug_trace.setdefault("raw_texts", {})[display_path] = restore_tags(raw)
         if inc_vars:
@@ -550,18 +507,7 @@ def _render_and_parse(
 
     try:
         return parse_with_includes(
-            hass,
-            raw,
-            path.parent,
-            global_vars,
-            inc_vars,
-            macro_vars,
-            user_vars,
-            client_vars,
-            include_stack,
-            _render_and_parse,
-            debug_trace,
-            line_map,
+            ctx, raw, path.parent, inc_vars, include_stack, _render_and_parse, line_map
         )
     except yaml.YAMLError as err:
         mark = getattr(err, "problem_mark", None)
@@ -572,12 +518,7 @@ def _render_and_parse(
         ) from err
 
 
-def _render_global_values(
-    hass: HomeAssistant,
-    value: Any,
-    user_vars: dict[str, Any] | None,
-    client_vars: dict[str, Any] | None,
-) -> Any:
+def _render_global_values(ctx: RenderContext, value: Any) -> Any:
     """Recursively Jinja-render every string leaf of a resolved `globals:`
     mapping (`str` values only — dict keys, and non-`str` leaves like `int`/
     `float`/`bool`/`None`, are returned unchanged).
@@ -589,9 +530,10 @@ def _render_global_values(
     `float`/`bool`/`None`, no tuples), so recursing through `dict`/`list` and
     rendering `str` is exhaustive.
 
-    Each leaf is rendered via `_render_jinja` with `global_vars`/`inc_vars`/
-    `macro_vars` all `None`, so `jjb.globals`/`jjb.inc`/`jjb.macros` come out
-    as empty `Namespace({})` in `_render_jinja` — deliberately: a
+    Each leaf is rendered via `_render_jinja` with a `ctx` whose
+    `global_vars`/`macro_vars` aren't filled in yet (and no `inc_vars`), so
+    `jjb.globals`/`jjb.inc`/`jjb.macros` come out as empty `Namespace({})` —
+    deliberately: a
     global's value referencing `jjb.globals` would be a self-reference into
     the very dict being built here (genuinely circular, unlike `jjb.inc`/
     `jjb.macros`, which simply don't exist yet at this point in the render
@@ -601,7 +543,7 @@ def _render_global_values(
     `strict=True` — a clear error rather than silently resolving wrong.
     `jjb.user`/`jjb.client` and HA's own built-in template globals (`states()`,
     `now()`, `area_id()`, ...) remain available, since they come from
-    `user_vars`/`client_vars` (passed through) and the `Template` environment
+    `ctx.user_vars`/`ctx.client_vars` and the `Template` environment
     itself, neither of which is circular.
 
     Each leaf independently goes through `_render_jinja`'s existing on-loop/
@@ -612,17 +554,11 @@ def _render_global_values(
     `_render_jinja` call is fully self-contained, mutating no shared state.
     """
     if isinstance(value, str):
-        return _render_jinja(hass, value, None, None, None, user_vars, client_vars)
+        return _render_jinja(ctx, value)
     if isinstance(value, dict):
-        return {
-            key: _render_global_values(hass, val, user_vars, client_vars)
-            for key, val in value.items()
-        }
+        return {key: _render_global_values(ctx, val) for key, val in value.items()}
     if isinstance(value, list):
-        return [
-            _render_global_values(hass, item, user_vars, client_vars)
-            for item in value
-        ]
+        return [_render_global_values(ctx, item) for item in value]
     return value
 
 
@@ -693,29 +629,25 @@ def _render_template_in_scope(
     client_vars: dict[str, Any] | None,
     debug_trace: dict[str, Any] | None,
 ) -> Any:
-    global_vars = resolve_global_vars(hass, global_vars)
+    # Built in stages, so globals' values can't see `jjb.globals` and macro
+    # files can't see `jjb.macros` (see `RenderContext`).
+    ctx = RenderContext(
+        hass, user_vars=user_vars, client_vars=client_vars, debug_trace=debug_trace
+    )
     # _render_global_values is generically `Any` (it recurses through
     # arbitrary dict/list/scalar leaves), but for a dict-or-None input it
     # always returns a same-shaped dict-or-None.
-    global_vars = cast(
-        "dict[str, Any] | None",
-        _render_global_values(hass, global_vars, user_vars, client_vars),
+    ctx = replace(
+        ctx,
+        global_vars=cast(
+            "dict[str, Any] | None",
+            _render_global_values(ctx, resolve_global_vars(hass, global_vars)),
+        ),
     )
-    macro_vars = build_macro_namespace(
-        hass, macro_paths, global_vars, user_vars, client_vars, _compile_macro_module
+    ctx = replace(
+        ctx, macro_vars=build_macro_namespace(ctx, macro_paths, _compile_macro_module)
     )
-    result = _render_and_parse(
-        hass,
-        path,
-        source,
-        global_vars,
-        None,
-        macro_vars,
-        user_vars,
-        client_vars,
-        include_stack=[normalize_path(path)],
-        debug_trace=debug_trace,
-    )
+    result = _render_and_parse(ctx, path, source, None, [normalize_path(path)])
     _check_expanded_size(result)
     return result
 

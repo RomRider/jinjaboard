@@ -186,10 +186,23 @@ Three more deliberate departures from the obvious approach, all load-bearing:
   via an explicit voluptuous sub-schema on the `client` request field (not
   a free `dict` like `globals` — this is protocol-level context, not
   user-authored data), and unverifiable — useful for cosmetic/conditional
-  layout, never for anything security-sensitive. Both are threaded through
-  exactly like `global_vars`/`macro_vars` (constant for the whole render
-  tree, including inside macro bodies — see `macros.py`), never like
-  `inc_vars`.
+  layout, never for anything security-sensitive. Both live on the
+  `RenderContext` alongside `global_vars`/`macro_vars` (constant for the
+  whole render tree, including inside macro bodies — see `macros.py`),
+  never per-include like `inc_vars`.
+
+- **`RenderContext` (`render_context.py`)**: one frozen dataclass carrying
+  everything constant across a render tree — `hass`, `global_vars`,
+  `macro_vars`, `user_vars`, `client_vars`, `debug_trace` — passed as a
+  single `ctx` through `_render_and_parse`, `includes.parse_with_includes`,
+  the YAML loader, and `macros.build_macro_namespace`. Only `inc_vars` and
+  the include stack, which change per `!include`, stay separate arguments.
+  `ctx.jjb(inc_vars)` builds the `jjb` namespace. `render_template` builds
+  it in stages with `dataclasses.replace`: `globals:` values are rendered
+  with a context that has no `global_vars` yet (no self-reference), and
+  `macros:` files are compiled before `macro_vars` exists. Add a new
+  render-wide `jjb.*` namespace by adding one field here, not a parameter
+  to every function.
 
 - `parse_result=False` is required. `Template.async_render`'s own default
   result-parsing uses `ast.literal_eval`, not `json.loads`/YAML — it doesn't
@@ -507,9 +520,9 @@ itself (it can't reliably know the current user's admin status up front,
 and the backend is the only real enforcement boundary either way) — it
 just logs whenever the backend's response comes back wrapped.
 
-`root_path`/`raw_texts` are collected by threading an optional
-`debug_trace: dict | None` mutable accumulator through the existing
-recursive render chain (`render_template` → `_render_and_parse` →
+`root_path`/`raw_texts` are collected by an optional
+`debug_trace: dict | None` mutable accumulator on the `RenderContext`,
+carried through the existing recursive render chain (`render_template` → `_render_and_parse` →
 `includes.parse_with_includes` → `_JinjaboardYamlLoader` →
 `_render_included_file`, and back into `_render_and_parse` for each
 nested `!include`) rather than changing any function's return type —

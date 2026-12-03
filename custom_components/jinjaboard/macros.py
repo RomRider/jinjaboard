@@ -38,7 +38,6 @@ from pathlib import Path
 from typing import Any
 
 import jinja2.runtime
-from homeassistant.core import HomeAssistant
 
 from .errors import (
     JinjaboardIncludeNotFoundError,
@@ -47,30 +46,18 @@ from .errors import (
 )
 from .includes import find_template_files
 from .path_guard import resolve_config_path
+from .render_context import RenderContext
 from .template_allowlist import is_path_authorized
 
-# (hass, source, global_vars, user_vars, client_vars) ->
-# jinja2.TemplateModule. Injected rather than imported from
-# template_engine.py to avoid a circular import: template_engine.py imports
-# build_macro_namespace() from this module.
-CompileMacroModule = Callable[
-    [
-        HomeAssistant,
-        str,
-        "dict[str, Any] | None",
-        "dict[str, Any] | None",
-        "dict[str, Any] | None",
-    ],
-    Any,
-]
+# (ctx, source) -> jinja2.TemplateModule. Injected rather than imported
+# from template_engine.py to avoid a circular import: template_engine.py
+# imports build_macro_namespace() from this module.
+CompileMacroModule = Callable[[RenderContext, str], Any]
 
 
 def _compile_one(
-    hass: HomeAssistant,
+    ctx: RenderContext,
     file_path: Path,
-    global_vars: dict[str, Any] | None,
-    user_vars: dict[str, Any] | None,
-    client_vars: dict[str, Any] | None,
     compile_macro_module: CompileMacroModule,
     relative_to: str,
 ) -> Any:
@@ -81,7 +68,7 @@ def _compile_one(
             f"Macro file {relative_to!r} not found"
         ) from err
     try:
-        return compile_macro_module(hass, source, global_vars, user_vars, client_vars)
+        return compile_macro_module(ctx, source)
     except JinjaboardTemplateError as err:
         # Same "name the file" wrapping `includes.py`'s `_render_included_file`
         # does for `!include` — without it, a syntax/undefined-variable error
@@ -92,11 +79,8 @@ def _compile_one(
 
 
 def build_macro_namespace(
-    hass: HomeAssistant,
+    ctx: RenderContext,
     macro_paths: list[str] | None,
-    global_vars: dict[str, Any] | None,
-    user_vars: dict[str, Any] | None,
-    client_vars: dict[str, Any] | None,
     compile_macro_module: CompileMacroModule,
 ) -> dict[str, Any]:
     """Resolve a dashboard's `macros:` entries into `{macro_name: Macro}`.
@@ -125,8 +109,8 @@ def build_macro_namespace(
 
     namespace: dict[str, Any] = {}
     for relative_path in macro_paths:
-        target = resolve_config_path(hass, relative_path)
-        if not is_path_authorized(hass, target):
+        target = resolve_config_path(ctx.hass, relative_path)
+        if not is_path_authorized(ctx.hass, target):
             raise JinjaboardNotAuthorizedError(
                 f"Macro path '{relative_path}' is not on JinjaBoard's "
                 "authorized files list. Add it in Settings → Devices & "
@@ -135,26 +119,10 @@ def build_macro_namespace(
         if target.is_dir():
             for file_path in find_template_files(target):
                 relative_to = str(file_path.relative_to(target))
-                module = _compile_one(
-                    hass,
-                    file_path,
-                    global_vars,
-                    user_vars,
-                    client_vars,
-                    compile_macro_module,
-                    relative_to,
-                )
+                module = _compile_one(ctx, file_path, compile_macro_module, relative_to)
                 _merge_macros(namespace, module, relative_to)
         elif target.is_file():
-            module = _compile_one(
-                hass,
-                target,
-                global_vars,
-                user_vars,
-                client_vars,
-                compile_macro_module,
-                relative_path,
-            )
+            module = _compile_one(ctx, target, compile_macro_module, relative_path)
             _merge_macros(namespace, module, relative_path)
         else:
             raise JinjaboardIncludeNotFoundError(
