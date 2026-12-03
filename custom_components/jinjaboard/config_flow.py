@@ -63,7 +63,7 @@ class JinjaboardConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Show what to add to configuration.yaml when Lovelace resources are YAML-managed.
 
-        `frontend.async_register_frontend`'s auto-registration (see
+        `frontend.async_ensure_lovelace_resource`'s auto-registration (see
         frontend.py) can only add to Lovelace's *storage*-mode resources
         collection — there's no equivalent write path for YAML-mode
         resources, so the user has to hand-edit their config. `lovelace` is
